@@ -39,7 +39,6 @@ public class ReclamacaoController {
         @PostMapping
         @Transactional // <--
         public ResponseEntity<String> fazerReclamacao(@ModelAttribute ReclamacaoFormDTO form, Authentication authentication) { // identifica usuario logado
-            duplicidadeService.validarERegistrar(form.reclamacao());//Barra reclamacao repetida (devolve 409)
 
             Integer idEmpresa = 0;
             Integer idUnidade = 0;
@@ -64,7 +63,7 @@ public class ReclamacaoController {
                 idEmpresa = form.idEmpresa();
                 idUnidade = form.idUnidade();
             }
-
+            duplicidadeService.validarERegistrar(form.reclamacao());//Barra reclamacao repetida (devolve 409)
             ReclamacaoDTO resposta = new ReclamacaoDTO(usuario, form);
 
             manifestacaoRepository.save(new Manifestacao(
