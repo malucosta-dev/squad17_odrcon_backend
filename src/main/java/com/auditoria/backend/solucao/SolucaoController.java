@@ -46,7 +46,8 @@ public class SolucaoController {
             String descricaoProposta,
             Boolean desejaAcordo,
             String statusProposta,
-            String autorExibicao
+            String autorExibicao,
+            String origemProposta
     ) {}
 
     @PostMapping("/reclamacao/{idManifestacao}")
@@ -84,7 +85,8 @@ public class SolucaoController {
                     .body("Você não pode propor uma solução para esta reclamação.");
         }
 
-        if ("RESOLVIDA".equalsIgnoreCase(manifestacao.getStatus())) {
+        if ("RESOLVIDA".equalsIgnoreCase(manifestacao.getStatus())
+                || "AGUARDANDO_ASSINATURA".equalsIgnoreCase(manifestacao.getStatus())) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body("Não é possível propor soluções para uma reclamação já resolvida.");
         }
@@ -104,6 +106,12 @@ public class SolucaoController {
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
         solucaoRepository.save(proposta);
+
+        // Proposta criada → manifestação entra em negociação
+        if (!"EM_ACORDO".equalsIgnoreCase(manifestacao.getStatus())) {
+            manifestacao.setStatus("EM_ACORDO");
+            manifestacaoRepository.save(manifestacao);
+        }
 
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body("Proposta de solução criada com sucesso.");
@@ -141,7 +149,8 @@ public class SolucaoController {
                         proposta.getDescricaoProposta(),
                         proposta.getDesejaAcordo(),
                         proposta.getStatusProposta(),
-                        autorExibicao(proposta, manifestacao)
+                        autorExibicao(proposta, manifestacao),
+                        proposta.getOrigemProposta()
                 ))
                 .toList();
 
@@ -166,6 +175,16 @@ public class SolucaoController {
 
         proposta.setStatusProposta("RECUSADA");
         solucaoRepository.save(proposta);
+
+        // Mantém a manifestação em negociação enquanto houver outras propostas abertas ou recusadas
+        Manifestacao manifestacaoRecusada = proposta.getManifestacao();
+        String statusAtual = manifestacaoRecusada.getStatus();
+        boolean jaFinalizada = "RESOLVIDA".equalsIgnoreCase(statusAtual)
+                || "AGUARDANDO_ASSINATURA".equalsIgnoreCase(statusAtual);
+        if (!jaFinalizada) {
+            manifestacaoRecusada.setStatus("EM_ACORDO");
+            manifestacaoRepository.save(manifestacaoRecusada);
+        }
 
         return ResponseEntity.ok("Proposta recusada com sucesso.");
     }
@@ -202,8 +221,10 @@ public class SolucaoController {
             }
         }
 
+        // Se desejaAcordo == true → aguarda assinatura formal do solicitante
+        // Caso contrário → reclamação resolvida diretamente
         boolean desejaAcordo = Boolean.TRUE.equals(proposta.getDesejaAcordo());
-        manifestacao.setStatus(desejaAcordo ? "EM_ACORDO" : "RESOLVIDA");
+        manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
         manifestacaoRepository.save(manifestacao);
 
         return ResponseEntity.ok("Proposta aceita com sucesso.");
