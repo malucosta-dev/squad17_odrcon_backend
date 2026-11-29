@@ -19,6 +19,10 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/reclamacao")
 @CrossOrigin(origins = "http://localhost:5173")
@@ -155,6 +159,35 @@ public class ReclamacaoController {
                 .body("Reclamacao criada com sucesso.");
     }
 
+    @GetMapping("/minhas")
+    public ResponseEntity<Object> minhasReclamacoes(Authentication authentication) {
+        if (authentication == null
+                || authentication instanceof AnonymousAuthenticationToken
+                || !authentication.isAuthenticated()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        String[] partes = authentication.getName().split(":");
+        if (partes.length != 2) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        try {
+            Integer idEmpresa = Integer.valueOf(partes[0]);
+            Integer idUsuario = Integer.valueOf(partes[1]);
+
+            List<ManifestacaoResumoDTO> lista = manifestacaoRepository
+                    .findByIdSolicitanteAndIdEmpresaOrderByCriadoEmDesc(idUsuario, idEmpresa)
+                    .stream()
+                    .map(ManifestacaoResumoDTO::de)
+                    .toList();
+
+            return ResponseEntity.ok(lista);
+        } catch (NumberFormatException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+    }
+
     @GetMapping("/protocolo/{codigo}")
     public ResponseEntity<Object> procurarReclamacao(@PathVariable String codigo) {
         Optional<Manifestacao> codigoOptional =
@@ -166,6 +199,6 @@ public class ReclamacaoController {
         }
 
         Manifestacao manifestacaoEncontrada = codigoOptional.get();
-        return ResponseEntity.ok("Manifestacao encontrada: " + manifestacaoEncontrada);
+        return ResponseEntity.ok(ManifestacaoResumoDTO.de(manifestacaoEncontrada));//<--retorna json
     }
 }
