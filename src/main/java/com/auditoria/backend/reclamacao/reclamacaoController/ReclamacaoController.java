@@ -1,22 +1,28 @@
 package com.auditoria.backend.reclamacao.reclamacaoController;
 
+import com.auditoria.backend.anexo.AnexoService;
+import com.auditoria.backend.auth.Usuario;
+import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
-import com.auditoria.backend.reclamacao.reclamacaoService.DuplicidadeService;//Conecta com o detector de duplicata
-import com.auditoria.backend.reclamacao.reclamacaoDTO.ReclamacaoDTO;
 import com.auditoria.backend.reclamacao.reclamacaoDTO.ReclamacaoFormDTO;
-import com.auditoria.backend.usuario.usuarioDTO.UsuarioDTO;
+import com.auditoria.backend.reclamacao.reclamacaoService.DuplicidadeService;
+import com.auditoria.backend.solucao.Proposta_solucao;
+import com.auditoria.backend.solucao.Proposta_solucaoRepository;
 import jakarta.transaction.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.security.SecureRandom;
-import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
+
+import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/reclamacao")
@@ -25,107 +31,178 @@ public class ReclamacaoController {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    // Manifestacao repository
     @Autowired
     private ManifestacaoRepository manifestacaoRepository;
 
-    //Guarda o service no controller
+    @Autowired
+    private Proposta_solucaoRepository solucaoRepository;
+
+    @Autowired
+    private UsuarioRepository usuarioRepository;
+
+    @Autowired
+    private AnexoService anexoService;
+
     private final DuplicidadeService duplicidadeService;
 
     public ReclamacaoController(DuplicidadeService duplicidadeService) {
         this.duplicidadeService = duplicidadeService;
     }
 
-        @PostMapping
-        @Transactional
-        public ResponseEntity<Map<String, String>> fazerReclamacao(@ModelAttribute ReclamacaoFormDTO form) {
-            duplicidadeService.validarERegistrar(form.reclamacao());//Barra reclamacao repetida (devolve 409)
+    @PostMapping
+    @Transactional
+    public ResponseEntity<?> fazerReclamacao(
+            @ModelAttribute ReclamacaoFormDTO form,
+            Authentication authentication
+    ) {
+        if (form.isAnonimo() == null) {
+            return ResponseEntity.badRequest().body("Informe se o envio é anônimo.");
+        }
 
-            Integer idEmpresa = 0;
-            Integer idUnidade = 0;
+        boolean anonimo = Boolean.TRUE.equals(form.isAnonimo());
+        Integer idEmpresa = form.idEmpresa();
+        Integer idUnidade = form.idUnidade();
+        Integer idSolicitante = null;
 
-            // Usuario fake. Precisamos de um jeito de identificar o usuario logado.
-            UsuarioDTO usuario = null;
-            if (Boolean.FALSE.equals(form.isAnonimo())) {
-                usuario = new UsuarioDTO(
-                        1, null, 1,
-                        "Teste",
-                        "teste@example.com",
-                        "(99) 9999-9999",
-                        "SenhaTeste123!",
-                        "COLABORADOR",
-                        true,
-                        LocalDateTime.now()
-                );
-                idEmpresa = usuario.idEmpresa();
-                idUnidade = usuario.idUnidade();
-
-            } else {
-                idEmpresa = form.idEmpresa();
-                idUnidade = form.idUnidade();
+        if (!anonimo) {
+            if (authentication == null || !authentication.isAuthenticated()) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body("Faça login para enviar uma reclamação identificada.");
             }
 
-            ReclamacaoDTO resposta = new ReclamacaoDTO(usuario, form);
+            // A sessão da ODRCON identifica o usuário como empresa:usuario.
+            String[] identificacao = authentication.getName().split(":", -1);
+            if (identificacao.length != 2) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body("Sessão inválida. Faça login novamente.");
+            }
 
-            String protocolo = Integer.toString(100_000_000 + RANDOM.nextInt(900_000_000));
-            manifestacaoRepository.save(new Manifestacao(
-                    null,                                          // 1. idManifestacao (gerado pelo banco)
-                    idUnidade,                                                  // 2. idUnidade
-                    idEmpresa,                                                  // 3. idEmpresa (obrigatório)
-                    usuario != null ? resposta.usuario().idUsuario() : null,    // 4. idSolicitante
-                    null,                                                       // 5. idResponsavel
-                    "RECLAMACAO",                                               // 6. tipo (obrigatório)
-                    "ABERTA",                                                   // 7. status (obrigatório)
-                    null,                                                       // 8. prioridade
-                    resposta.form().reclamacao(),                               // 9. descricaoOriginal (obrigatório)
-                    null,                                                       // 10. descricaoTratada
-                    null,                                                       // 11. dadosEstruturados
-                    null,                                                       // 12. prazoResposta
-                    0,                                                          // 13. nivelEscalonamento
-                    null,                                                       // 14. avaliacaoResultado
-                    null,                                                       // 15. avaliacaoNota
-                    LocalDateTime.now(),                                        // 16. criadoEm (obrigatório)
-                    LocalDateTime.now(),                                        // 17. atualizadoEm (obrigatório)
-                    "WEB",                                                      // 18. canal
-                    protocolo,                                                                  // 19. protocoloUnico (obrigatório)
-                    resposta.form().isAnonimo(),                                // 20. anonimo (obrigatório)
-                    "PENDENTE",                                                 // 21. statusProcessamento (obrigatório)
-                    null                                                        // 22. nivelGravidade
-            ));
+            Integer idEmpresaSessao;
+            Integer idUsuarioSessao;
+            try {
+                idEmpresaSessao = Integer.valueOf(identificacao[0]);
+                idUsuarioSessao = Integer.valueOf(identificacao[1]);
+            } catch (NumberFormatException exception) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body("Sessão inválida. Faça login novamente.");
+            }
 
-            // Testando se resposta está funcionando
-            System.out.println(resposta);
+            Optional<Usuario> usuarioOpt = usuarioRepository.findById(idUsuarioSessao)
+                    .filter(usuario -> idEmpresaSessao.equals(usuario.getIdEmpresa()))
+                    .filter(usuario -> Boolean.TRUE.equals(usuario.getAtivo()));
 
-            return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
-                    "mensagem", "Reclamação criada com sucesso.",
-                    "protocolo", protocolo));
+            if (usuarioOpt.isEmpty()) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body("Sessão inválida. Faça login novamente.");
+            }
+
+            Usuario usuario = usuarioOpt.get();
+            idEmpresa = usuario.getIdEmpresa();
+            idUnidade = usuario.getIdUnidade();
+            idSolicitante = usuario.getIdUsuario();
+        }
+
+        if (idEmpresa == null || idEmpresa <= 0) {
+            return ResponseEntity.badRequest().body("Selecione uma empresa válida.");
+        }
+
+        boolean temSolucao = Boolean.TRUE.equals(form.hasSolucao());
+        if (temSolucao && (form.solucao() == null || form.solucao().isBlank())) {
+            return ResponseEntity.badRequest().body("Informe a solução proposta.");
+        }
+
+        anexoService.validar(form.arquivo());
+        duplicidadeService.validarERegistrar(form.reclamacao());
+
+        String protocolo = Integer.toString(100_000_000 + RANDOM.nextInt(900_000_000));
+        Manifestacao manifestacaoSalva = manifestacaoRepository.save(new Manifestacao(
+                null,                         // idManifestacao
+                idUnidade,                    // idUnidade
+                idEmpresa,                    // idEmpresa
+                idSolicitante,                // idSolicitante
+                null,                         // idResponsavel
+                "RECLAMACAO",                 // tipo
+                "RECEBIDO",                   // status
+                null,                         // prioridade
+                form.reclamacao(),            // descricaoOriginal
+                null,                         // descricaoTratada
+                null,                         // dadosEstruturados
+                null,                         // prazoResposta
+                0,                            // nivelEscalonamento
+                null,                         // avaliacaoResultado
+                null,                         // avaliacaoNota
+                null,                         // criadoEm
+                null,                         // atualizadoEm
+                "WEB",                        // canal
+                protocolo,                    // protocoloUnico
+                anonimo,                      // anonimo
+                "PENDENTE",                   // statusProcessamento
+                null                          // nivelGravidade
+        ));
+
+        anexoService.salvar(manifestacaoSalva, form.arquivo());
+
+        if (temSolucao) {
+            boolean desejaAcordo = Boolean.TRUE.equals(form.hasAcordo());
+
+            Proposta_solucao proposta = new Proposta_solucao(
+                    null,
+                    manifestacaoSalva,
+                    form.solucao(),
+                    desejaAcordo,
+                    desejaAcordo ? "AGUARDANDO_ACORDO" : "PENDENTE",
+                    null,
+                    null
+            );
+
+            proposta.registrarAutoria(idSolicitante, "SOLICITANTE");
+            solucaoRepository.save(proposta);
+        }
+
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Map.of("mensagem", "Reclamação criada com sucesso.", "protocolo", protocolo));
+    }
+
+    @GetMapping("/minhas")
+    public ResponseEntity<Object> minhasReclamacoes(Authentication authentication) {
+        if (authentication == null
+                || authentication instanceof AnonymousAuthenticationToken
+                || !authentication.isAuthenticated()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        String[] partes = authentication.getName().split(":");
+        if (partes.length != 2) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        try {
+            Integer idEmpresa = Integer.valueOf(partes[0]);
+            Integer idUsuario = Integer.valueOf(partes[1]);
+
+            List<ManifestacaoResumoDTO> lista = manifestacaoRepository
+                    .findByIdSolicitanteAndIdEmpresaOrderByCriadoEmDesc(idUsuario, idEmpresa)
+                    .stream()
+                    .map(ManifestacaoResumoDTO::de)
+                    .toList();
+
+            return ResponseEntity.ok(lista);
+        } catch (NumberFormatException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
     }
 
     @GetMapping("/protocolo/{codigo}")
     public ResponseEntity<Object> procurarReclamacao(@PathVariable String codigo) {
-        Optional<Manifestacao> resultado = manifestacaoRepository.findByProtocoloUnico(codigo);
-        if (resultado.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Protocolo não encontrado.");
+        Optional<Manifestacao> codigoOptional =
+                manifestacaoRepository.findByProtocoloUnico(codigo);
+
+        if (codigoOptional.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body("Protocolo não encontrado.");
         }
 
-        Manifestacao manifestacao = resultado.get();
-        return ResponseEntity.ok(new ResumoManifestacao(
-                manifestacao.getIdManifestacao(),
-                manifestacao.getProtocoloUnico(),
-                manifestacao.getTipo(),
-                manifestacao.getStatus(),
-                manifestacao.getDescricaoOriginal(),
-                manifestacao.getAnonimo(),
-                manifestacao.getCriadoEm()));
+        Manifestacao manifestacaoEncontrada = codigoOptional.get();
+        return ResponseEntity.ok(ManifestacaoResumoDTO.de(manifestacaoEncontrada));//<--retorna json
     }
-
-    private record ResumoManifestacao(
-            Integer idManifestacao,
-            String protocoloUnico,
-            String tipo,
-            String status,
-            String descricaoOriginal,
-            Boolean anonimo,
-            LocalDateTime criadoEm
-    ) {}
 }
