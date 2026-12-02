@@ -17,12 +17,15 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import java.util.List;
+
+import static com.auditoria.backend.solucao.SolucaoController.PERFIS_EQUIPE;
 
 @RestController
 @RequestMapping("/api/reclamacao")
