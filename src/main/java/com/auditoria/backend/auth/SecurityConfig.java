@@ -84,6 +84,11 @@ public class SecurityConfig {
                         "/api/reclamacao/minhas"
                 ).hasRole("CLIENTE");
 
+                // Comprovante: só o consumidor, inclusive em dev. O controller confere o dono.
+                auth.requestMatchers(
+                        "/api/reclamacao/*/comprovante/**"
+                ).hasRole("CLIENTE");
+
                 if (desenvolvimento) {
                     // Liberação temporária para testes locais.
                     auth.anyRequest().permitAll();

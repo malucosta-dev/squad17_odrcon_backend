@@ -3,6 +3,7 @@ package com.auditoria.backend.reclamacao.reclamacaoController;
 import com.auditoria.backend.anexo.AnexoService;
 import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
+import com.auditoria.backend.comprovante.ReclamacaoIdentificadaRegistrada;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
 import com.auditoria.backend.reclamacao.reclamacaoDTO.ReclamacaoFormDTO;
@@ -11,6 +12,7 @@ import com.auditoria.backend.solucao.Proposta_solucao;
 import com.auditoria.backend.solucao.Proposta_solucaoRepository;
 import jakarta.transaction.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -39,6 +41,9 @@ public class ReclamacaoController {
 
     @Autowired
     private AnexoService anexoService;
+
+    @Autowired
+    private ApplicationEventPublisher eventos;
 
     private final DuplicidadeService duplicidadeService;
 
@@ -155,8 +160,15 @@ public class ReclamacaoController {
             solucaoRepository.save(proposta);
         }
 
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body("Reclamacao criada com sucesso.");
+        ResponseEntity.BodyBuilder resposta = ResponseEntity.status(HttpStatus.CREATED);
+        if (!anonimo) {
+            // O comprovante e gerado depois do commit (ComprovanteListener).
+            eventos.publishEvent(new ReclamacaoIdentificadaRegistrada(manifestacaoSalva.getIdManifestacao()));
+            resposta.header("X-Id-Manifestacao", String.valueOf(manifestacaoSalva.getIdManifestacao()))
+                    .header("X-Protocolo", manifestacaoSalva.getProtocoloUnico());
+        }
+
+        return resposta.body("Reclamacao criada com sucesso.");
     }
 
     @GetMapping("/minhas")

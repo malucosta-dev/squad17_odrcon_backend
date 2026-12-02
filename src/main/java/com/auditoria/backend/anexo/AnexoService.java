@@ -15,6 +15,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -110,6 +111,49 @@ public class AnexoService {
             apagarQuieto(destino);
             throw e;
         }
+    }
+
+    /**
+     * Guarda um PDF controlado pelo sistema (ex.: comprovante). O prefixo identifica o
+     * documento; o restante do nome e aleatorio. Chamar dentro de uma transacao.
+     */
+    public Anexo salvarDocumento(Integer idManifestacao, String prefixo, byte[] conteudo) {
+        String caminhoRelativo = "manifestacao-" + idManifestacao + "/" + prefixo + UUID.randomUUID() + ".pdf";
+        Path destino = caminhoSeguro(caminhoRelativo);
+
+        try {
+            Files.createDirectories(destino.getParent());
+            Files.write(destino, conteudo, StandardOpenOption.CREATE_NEW);
+        } catch (IOException e) {
+            apagarQuieto(destino);
+            throw new UncheckedIOException("Nao foi possivel guardar o documento.", e);
+        }
+
+        apagarSeNaoConfirmar(destino);
+
+        try {
+            return anexoRepository.save(new Anexo(idManifestacao, "DOCUMENTO", caminhoRelativo));
+        } catch (RuntimeException e) {
+            apagarQuieto(destino);
+            throw e;
+        }
+    }
+
+    /** Le o conteudo de um anexo ja registrado. */
+    public byte[] ler(Anexo anexo) {
+        try {
+            return Files.readAllBytes(caminhoSeguro(anexo.getUrlArquivoAnexo()));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Nao foi possivel ler o anexo.", e);
+        }
+    }
+
+    private Path caminhoSeguro(String caminhoRelativo) {
+        Path destino = pastaUploads.resolve(caminhoRelativo).normalize();
+        if (!destino.startsWith(pastaUploads)) {
+            throw new IllegalStateException("Caminho de upload invalido.");
+        }
+        return destino;
     }
 
     private String extensaoPermitida(MultipartFile arquivo) {
