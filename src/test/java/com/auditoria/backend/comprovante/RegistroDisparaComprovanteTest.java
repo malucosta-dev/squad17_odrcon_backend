@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
@@ -65,13 +66,30 @@ class RegistroDisparaComprovanteTest {
         mvc.perform(multipart("/api/reclamacao")
                         .param("isAnonimo", "false").param("reclamacao", "texto")
                         .param("hasSolucao", "false").param("hasAcordo", "false")
-                        .principal(UsernamePasswordAuthenticationToken.authenticated("3:10", null, java.util.List.of())))
+                        .principal(sessao("CLIENTE")))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("X-Id-Manifestacao", "42"))
                 .andExpect(header().exists("X-Protocolo"))
                 .andExpect(content().string("Reclamacao criada com sucesso."));
 
         assertEquals(1, eventos.stream(ReclamacaoIdentificadaRegistrada.class).count());
+    }
+
+    @Test
+    void equipeNaoRecebeComprovante() throws Exception {
+        mvc.perform(multipart("/api/reclamacao")
+                        .param("isAnonimo", "false").param("reclamacao", "texto")
+                        .param("hasSolucao", "false").param("hasAcordo", "false")
+                        .principal(sessao("ADMIN")))
+                .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("X-Id-Manifestacao"));
+
+        assertEquals(0, eventos.stream(ReclamacaoIdentificadaRegistrada.class).count());
+    }
+
+    private static UsernamePasswordAuthenticationToken sessao(String perfil) {
+        return UsernamePasswordAuthenticationToken.authenticated(
+                "3:10", null, java.util.List.of(new SimpleGrantedAuthority("ROLE_" + perfil)));
     }
 
     @Test

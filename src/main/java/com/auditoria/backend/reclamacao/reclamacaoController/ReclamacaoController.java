@@ -161,7 +161,10 @@ public class ReclamacaoController {
         }
 
         ResponseEntity.BodyBuilder resposta = ResponseEntity.status(HttpStatus.CREATED);
-        if (!anonimo) {
+        // Comprovante so para o consumidor: as rotas dele sao restritas a CLIENTE.
+        boolean consumidor = !anonimo && authentication.getAuthorities().stream()
+                .anyMatch(permissao -> "ROLE_CLIENTE".equals(permissao.getAuthority()));
+        if (consumidor) {
             // O comprovante e gerado depois do commit (ComprovanteListener).
             eventos.publishEvent(new ReclamacaoIdentificadaRegistrada(manifestacaoSalva.getIdManifestacao()));
             resposta.header("X-Id-Manifestacao", String.valueOf(manifestacaoSalva.getIdManifestacao()))
