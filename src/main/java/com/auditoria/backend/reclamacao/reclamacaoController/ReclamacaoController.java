@@ -1,11 +1,9 @@
 package com.auditoria.backend.reclamacao.reclamacaoController;
 
-import com.auditoria.backend.anexo.AnexoRepository;
 import com.auditoria.backend.anexo.AnexoService;
 import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
-import com.auditoria.backend.manifestacao.ManifestacaoAdminDTO;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
 import com.auditoria.backend.reclamacao.reclamacaoDTO.ReclamacaoFormDTO;
 import com.auditoria.backend.reclamacao.reclamacaoService.DuplicidadeService;
@@ -24,6 +22,7 @@ import java.util.Optional;
 
 import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/reclamacao")
@@ -43,9 +42,6 @@ public class ReclamacaoController {
 
     @Autowired
     private AnexoService anexoService;
-
-    @Autowired
-    private AnexoRepository anexoRepository;
 
     private final DuplicidadeService duplicidadeService;
 
@@ -208,60 +204,5 @@ public class ReclamacaoController {
 
         Manifestacao manifestacaoEncontrada = codigoOptional.get();
         return ResponseEntity.ok(ManifestacaoResumoDTO.de(manifestacaoEncontrada));//<--retorna json
-    }
-
-    /**
-     * Lista TODAS as reclamações da empresa do usuário autenticado (uso exclusivo admin/equipe).
-     * Retorna um DTO enriquecido com flags úteis para os filtros da tela administrativa.
-     */
-    @GetMapping("/admin")
-    @Transactional
-    public ResponseEntity<Object> listarTodasReclamacoes(Authentication authentication) {
-        if (authentication == null
-                || authentication instanceof AnonymousAuthenticationToken
-                || !authentication.isAuthenticated()) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
-
-        boolean ehEquipe = authentication.getAuthorities().stream()
-                .anyMatch(a -> PERFIS_EQUIPE.contains(a.getAuthority()));
-        if (!ehEquipe) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body("Acesso restrito à equipe interna.");
-        }
-
-        String[] partes = authentication.getName().split(":", -1);
-        if (partes.length != 2) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
-
-        try {
-            Integer idEmpresa = Integer.valueOf(partes[0]);
-
-            List<ManifestacaoAdminDTO> lista = manifestacaoRepository
-                    .findByIdEmpresaOrderByCriadoEmDesc(idEmpresa)
-                    .stream()
-                    .map(m -> {
-                        List<Proposta_solucao> propostas = solucaoRepository
-                                .findByManifestacao_IdManifestacao(m.getIdManifestacao());
-
-                        boolean temPropostaPendente = propostas.stream()
-                                .anyMatch(p -> "PENDENTE".equalsIgnoreCase(p.getStatusProposta())
-                                        || "AGUARDANDO_ACORDO".equalsIgnoreCase(p.getStatusProposta()));
-
-                        boolean temAnexo = !anexoRepository
-                                .findByIdManifestacao(m.getIdManifestacao()).isEmpty();
-
-                        boolean desejaAcordo = propostas.stream()
-                                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
-
-                        return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo, desejaAcordo);
-                    })
-                    .toList();
-
-            return ResponseEntity.ok(lista);
-        } catch (NumberFormatException e) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
     }
 }
