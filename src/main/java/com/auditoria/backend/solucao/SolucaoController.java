@@ -105,6 +105,22 @@ public class SolucaoController {
                 autor.getIdUsuario(),
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
+
+        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(idManifestacao)
+                || Boolean.TRUE.equals(dto.desejaAcordo());
+
+        // Se a equipe responde em reclamação sem acordo, conclui e resolve diretamente
+        if (!solicitante && !manifestacaoComAcordo) {
+            proposta.setStatusProposta("CONCLUIDA");
+            solucaoRepository.save(proposta);
+
+            manifestacao.setStatus("RESOLVIDA");
+            manifestacaoRepository.save(manifestacao);
+
+            return ResponseEntity.status(HttpStatus.CREATED)
+                    .body("Solução registrada e reclamação marcada como resolvida.");
+        }
+
         solucaoRepository.save(proposta);
 
         // Proposta criada → manifestação entra em negociação
@@ -115,6 +131,60 @@ public class SolucaoController {
 
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body("Proposta de solução criada com sucesso.");
+    }
+
+    @PostMapping("/reclamacao/{idManifestacao}/resolver")
+    @Transactional
+    public ResponseEntity<String> resolverDiretamente(
+            @PathVariable Integer idManifestacao,
+            @RequestBody(required = false) CriarSolucaoDTO dto,
+            Authentication authentication
+    ) {
+        Optional<Usuario> autorOpt = usuarioDaSessao(authentication);
+        if (autorOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("Faça login para resolver a reclamação.");
+        }
+
+        Usuario autor = autorOpt.get();
+        Optional<Manifestacao> manifestacaoOpt =
+                buscarManifestacaoDaEmpresa(idManifestacao, autor);
+
+        if (manifestacaoOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body("Reclamação não encontrada.");
+        }
+
+        if (!ehEquipe(authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("Apenas membros da equipe podem resolver esta reclamação.");
+        }
+
+        Manifestacao manifestacao = manifestacaoOpt.get();
+        if ("RESOLVIDA".equalsIgnoreCase(manifestacao.getStatus())
+                || "AGUARDANDO_ASSINATURA".equalsIgnoreCase(manifestacao.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body("Esta reclamação já foi finalizada ou aguarda assinatura.");
+        }
+
+        if (dto != null && dto.descricaoProposta() != null && !dto.descricaoProposta().isBlank()) {
+            Proposta_solucao registro = new Proposta_solucao(
+                    null,
+                    manifestacao,
+                    dto.descricaoProposta().trim(),
+                    false,
+                    "CONCLUIDA",
+                    null,
+                    null
+            );
+            registro.registrarAutoria(autor.getIdUsuario(), "EQUIPE");
+            solucaoRepository.save(registro);
+        }
+
+        manifestacao.setStatus("RESOLVIDA");
+        manifestacaoRepository.save(manifestacao);
+
+        return ResponseEntity.ok("Reclamação marcada como resolvida com sucesso.");
     }
 
     @GetMapping("/reclamacao/{idManifestacao}")
@@ -291,8 +361,14 @@ public class SolucaoController {
                 .orElse(rotuloPadrao);
     }
 
+    private boolean manifestacaoDesejaAcordo(Integer idManifestacao) {
+        return solucaoRepository.findByManifestacao_IdManifestacao(idManifestacao).stream()
+                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
+    }
+
     private boolean propostaFinalizada(Proposta_solucao proposta) {
         return "ACEITA".equalsIgnoreCase(proposta.getStatusProposta())
-                || "RECUSADA".equalsIgnoreCase(proposta.getStatusProposta());
+                || "RECUSADA".equalsIgnoreCase(proposta.getStatusProposta())
+                || "CONCLUIDA".equalsIgnoreCase(proposta.getStatusProposta());
     }
 }

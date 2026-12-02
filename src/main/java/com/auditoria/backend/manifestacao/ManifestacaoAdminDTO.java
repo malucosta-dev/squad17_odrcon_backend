@@ -15,12 +15,14 @@ public record ManifestacaoAdminDTO(
         Boolean anonimo,
         LocalDateTime criadoEm,
         boolean temPropostaPendente,
-        boolean temAnexo
+        boolean temAnexo,
+        Boolean desejaAcordo
 ) {
     public static ManifestacaoAdminDTO de(
             Manifestacao m,
             boolean temPropostaPendente,
-            boolean temAnexo
+            boolean temAnexo,
+            Boolean desejaAcordo
     ) {
         return new ManifestacaoAdminDTO(
                 m.getIdManifestacao(),
@@ -31,7 +33,8 @@ public record ManifestacaoAdminDTO(
                 m.getAnonimo(),
                 m.getCriadoEm(),
                 temPropostaPendente,
-                temAnexo
+                temAnexo,
+                desejaAcordo
         );
     }
 }

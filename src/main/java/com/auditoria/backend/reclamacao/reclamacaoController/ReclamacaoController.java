@@ -254,7 +254,10 @@ public class ReclamacaoController {
                         boolean temAnexo = !anexoRepository
                                 .findByIdManifestacao(m.getIdManifestacao()).isEmpty();
 
-                        return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo);
+                        boolean desejaAcordo = propostas.stream()
+                                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
+
+                        return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo, desejaAcordo);
                     })
                     .toList();
 
