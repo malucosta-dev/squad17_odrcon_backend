@@ -21,7 +21,7 @@ import java.util.Set;
 @CrossOrigin(origins = "http://localhost:5173")
 public class SolucaoController {
 
-    private static final Set<String> PERFIS_EQUIPE = Set.of(
+    public static final Set<String> PERFIS_EQUIPE = Set.of(
             "ROLE_ADMIN",
             "ROLE_RESPONSAVEL",
             "ROLE_COLABORADOR"
