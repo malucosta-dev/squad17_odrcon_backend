@@ -14,13 +14,22 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 @Service
 public class TermoAcordoService {
+
+    private static final String STATUS_MANIFESTACAO_RESOLVIDA = "RESOLVIDA";
+
+    private static final Set<String> STATUS_PROPOSTA_EFETIVA = Set.of(
+            "ACEITA",
+            "CONCLUIDA"
+    );
 
     private static final Set<String> PERFIS_AUTORIZADOS_SESSAO = Set.of(
             "ROLE_ADMIN",
@@ -75,6 +84,47 @@ public class TermoAcordoService {
                 proposta.getIdProposta(),
                 manifestacao.getIdManifestacao(),
                 conteudoLimpo
+        );
+
+        return TermoAcordoResponse.de(salvo, manifestacao);
+    }
+
+    @Transactional
+    public TermoAcordoResponse gerarRascunhoAutomatico(
+            Integer idManifestacao,
+            Integer idPropostaOpcional,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        Manifestacao manifestacao = buscarManifestacaoDaEmpresa(
+                idManifestacao,
+                usuario.getIdEmpresa()
+        );
+
+        if (!manifestacaoResolvida(manifestacao)) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "O termo de acordo só pode ser gerado para uma manifestação resolvida."
+            );
+        }
+
+        Integer idPropostaAlvo = idPropostaOpcional != null
+                ? idPropostaOpcional
+                : selecionarPropostaEfetivaDaManifestacao(manifestacao).getIdProposta();
+
+        Proposta_solucao propostaEfetiva = travarEValidarPropostaElegivel(
+                idPropostaAlvo,
+                manifestacao
+        );
+
+        String conteudoGerado = validarConteudo(
+                GeradorConteudoTermoAcordo.gerar(manifestacao, propostaEfetiva)
+        );
+
+        TermoAcordo salvo = criarProximaVersaoJaTravada(
+                propostaEfetiva.getIdProposta(),
+                manifestacao.getIdManifestacao(),
+                conteudoGerado
         );
 
         return TermoAcordoResponse.de(salvo, manifestacao);
@@ -305,17 +355,10 @@ public class TermoAcordoService {
             Manifestacao manifestacao,
             Proposta_solucao proposta
     ) {
-        if ("RESOLVIDA".equalsIgnoreCase(manifestacao.getStatus())) {
+        if (!manifestacaoResolvida(manifestacao)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "Não é possível criar ou emitir termo de acordo para uma manifestação já resolvida."
-            );
-        }
-
-        if (!Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
-            throw new TermoAcordoException(
-                    HttpStatus.CONFLICT,
-                    "A proposta de solução selecionada não prevê a formalização de termo de acordo."
+                    "O termo de acordo só pode ser gerado, versionado ou emitido para uma manifestação resolvida."
             );
         }
 
@@ -326,12 +369,48 @@ public class TermoAcordoService {
             );
         }
 
-        if (!"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())) {
+        if (!propostaEfetiva(proposta)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "A proposta de solução precisa estar aceita para formalizar um termo de acordo."
+                    "A proposta de solução precisa estar aceita ou concluída para formalizar um termo de acordo."
             );
         }
+    }
+
+    private Proposta_solucao selecionarPropostaEfetivaDaManifestacao(Manifestacao manifestacao) {
+        List<Proposta_solucao> propostas = propostaRepository
+                .findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao());
+
+        return propostas.stream()
+                .filter(this::propostaEfetiva)
+                .max(Comparator
+                        .comparingInt((Proposta_solucao p) -> "ACEITA".equalsIgnoreCase(p.getStatusProposta()) ? 2 : 1)
+                        .thenComparing(
+                                p -> p.getAtualizadoEm() != null ? p.getAtualizadoEm() : p.getCriadoEm(),
+                                Comparator.nullsFirst(Comparator.naturalOrder())
+                        )
+                        .thenComparing(
+                                Proposta_solucao::getIdProposta,
+                                Comparator.nullsFirst(Comparator.naturalOrder())
+                        ))
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.UNPROCESSABLE_CONTENT,
+                        "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
+                ));
+    }
+
+    private boolean manifestacaoResolvida(Manifestacao manifestacao) {
+        return manifestacao != null
+                && manifestacao.getStatus() != null
+                && STATUS_MANIFESTACAO_RESOLVIDA.equalsIgnoreCase(manifestacao.getStatus().trim());
+    }
+
+    private boolean propostaEfetiva(Proposta_solucao proposta) {
+        if (proposta == null || proposta.getStatusProposta() == null) {
+            return false;
+        }
+        String statusNormalizado = proposta.getStatusProposta().trim().toUpperCase(Locale.ROOT);
+        return STATUS_PROPOSTA_EFETIVA.contains(statusNormalizado);
     }
 
     private TermoAcordo criarProximaVersaoJaTravada(

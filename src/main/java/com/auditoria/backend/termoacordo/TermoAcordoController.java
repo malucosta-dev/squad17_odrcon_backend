@@ -42,6 +42,20 @@ public class TermoAcordoController {
         return ResponseEntity.status(HttpStatus.CREATED).body(criado);
     }
 
+    @PostMapping("/manifestacao/{idManifestacao}/gerar")
+    public ResponseEntity<TermoAcordoResponse> gerarRascunhoAutomatico(
+            @PathVariable Integer idManifestacao,
+            @RequestParam(required = false) Integer idProposta,
+            Authentication authentication
+    ) {
+        TermoAcordoResponse gerado = termoAcordoService.gerarRascunhoAutomatico(
+                idManifestacao,
+                idProposta,
+                authentication
+        );
+        return ResponseEntity.status(HttpStatus.CREATED).body(gerado);
+    }
+
     @GetMapping("/{idTermo}")
     public ResponseEntity<TermoAcordoResponse> consultarPorId(
             @PathVariable Integer idTermo,

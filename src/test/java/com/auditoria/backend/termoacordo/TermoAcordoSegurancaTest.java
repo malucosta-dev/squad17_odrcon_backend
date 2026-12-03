@@ -105,6 +105,10 @@ class TermoAcordoSegurancaTest {
                         .content("{\"idManifestacao\":10,\"idProposta\":20,\"conteudo\":\"Texto\"}"))
                 .andExpect(status().isUnauthorized());
 
+        mvc.perform(post("/api/termos-acordo/manifestacao/10/gerar")
+                        .with(csrf()))
+                .andExpect(status().isUnauthorized());
+
         verifyNoInteractions(termoAcordoRepository);
     }
 
@@ -114,6 +118,10 @@ class TermoAcordoSegurancaTest {
                         .with(user("1:10").roles("ADMIN"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idManifestacao\":10,\"idProposta\":20,\"conteudo\":\"Texto\"}"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/termos-acordo/manifestacao/10/gerar")
+                        .with(user("1:10").roles("ADMIN")))
                 .andExpect(status().isForbidden());
 
         mvc.perform(put("/api/termos-acordo/1")
@@ -142,6 +150,11 @@ class TermoAcordoSegurancaTest {
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idManifestacao\":10,\"idProposta\":20,\"conteudo\":\"Texto\"}"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/termos-acordo/manifestacao/10/gerar")
+                        .with(user("1:55").roles("CLIENTE"))
+                        .with(csrf()))
                 .andExpect(status().isForbidden());
 
         mvc.perform(patch("/api/termos-acordo/1/emitir")
@@ -173,22 +186,23 @@ class TermoAcordoSegurancaTest {
         registrarUsuarioAtivo(1, 10, "RESPONSAVEL");
 
         Manifestacao manifestacaoEmpresa1 = new Manifestacao(
-                50, 1, 1, null, null, "RECLAMACAO", "EM_ACORDO",
-                null, "Relato", null, null, null, 0, null, null,
+                50, 1, 1, null, null, "RECLAMACAO", "RESOLVIDA",
+                null, "Relato original da empresa 1", "Relato tratado da empresa 1", null, null, 0, null, null,
                 null, null, "WEB", "123456789", true, "PENDENTE", null
         );
         Proposta_solucao propostaEmpresa1 = new Proposta_solucao(
-                70, manifestacaoEmpresa1, "Solução proposta", true, "ACEITA", null, null
+                70, manifestacaoEmpresa1, "Solução concluída pela equipe", false, "CONCLUIDA", null, null
         );
 
         Manifestacao manifestacaoEmpresa2 = new Manifestacao(
-                60, 1, 2, null, null, "RECLAMACAO", "EM_ACORDO",
+                60, 1, 2, null, null, "RECLAMACAO", "RESOLVIDA",
                 null, "Relato empresa 2", null, null, null, 0, null, null,
                 null, null, "WEB", "987654321", true, "PENDENTE", null
         );
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacaoEmpresa1));
         when(manifestacaoRepository.findById(60)).thenReturn(Optional.of(manifestacaoEmpresa2));
+        when(propostaRepository.findByManifestacao_IdManifestacao(50)).thenReturn(java.util.List.of(propostaEmpresa1));
         when(propostaRepository.findById(70)).thenReturn(Optional.of(propostaEmpresa1));
         when(termoAcordoRepository.travarPropostaParaVersionamento(70, 50)).thenReturn(Optional.of(70));
         when(termoAcordoRepository.findMaxVersaoByIdProposta(70)).thenReturn(0);
@@ -203,7 +217,7 @@ class TermoAcordoSegurancaTest {
             );
         });
 
-        // Empresa 1 cria rascunho para sua própria manifestação -> 201 Created
+        // Empresa 1 cria rascunho para sua própria manifestação resolvida -> 201 Created
         mvc.perform(post("/api/termos-acordo")
                         .with(user("1:10").roles("RESPONSAVEL"))
                         .with(csrf())
@@ -213,9 +227,21 @@ class TermoAcordoSegurancaTest {
                 .andExpect(jsonPath("$.idTermo").value(100))
                 .andExpect(jsonPath("$.statusTermo").value("RASCUNHO"));
 
-        // Empresa 1 tentando listar termos da manifestação da Empresa 2 -> 404 Not Found
+        // Empresa 1 gera rascunho automático para sua manifestação resolvida -> 201 Created
+        mvc.perform(post("/api/termos-acordo/manifestacao/50/gerar")
+                        .with(user("1:10").roles("RESPONSAVEL"))
+                        .with(csrf()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.statusTermo").value("RASCUNHO"));
+
+        // Empresa 1 tentando listar ou gerar termo para manifestação da Empresa 2 -> 404 Not Found
         mvc.perform(get("/api/termos-acordo/manifestacao/60")
                         .with(user("1:10").roles("RESPONSAVEL")))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(post("/api/termos-acordo/manifestacao/60/gerar")
+                        .with(user("1:10").roles("RESPONSAVEL"))
+                        .with(csrf()))
                 .andExpect(status().isNotFound());
     }
 }

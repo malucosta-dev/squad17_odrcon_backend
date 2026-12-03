@@ -70,6 +70,32 @@ class TermoAcordoControllerTest {
     }
 
     @Test
+    void deveGerarRascunhoAutomaticoComStatus201ETraduzir422QuandoFaltarSolucao() throws Exception {
+        when(termoAcordoService.gerarRascunhoAutomatico(eq(50), isNull(), any()))
+                .thenReturn(respostaExemplo(StatusTermoAcordo.RASCUNHO, 1));
+        when(termoAcordoService.gerarRascunhoAutomatico(eq(50), eq(70), any()))
+                .thenReturn(respostaExemplo(StatusTermoAcordo.RASCUNHO, 2));
+        when(termoAcordoService.gerarRascunhoAutomatico(eq(51), isNull(), any()))
+                .thenThrow(new TermoAcordoException(
+                        HttpStatus.UNPROCESSABLE_CONTENT,
+                        "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
+                ));
+
+        mockMvc.perform(post("/api/termos-acordo/manifestacao/50/gerar"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.versao").value(1))
+                .andExpect(jsonPath("$.statusTermo").value("RASCUNHO"));
+
+        mockMvc.perform(post("/api/termos-acordo/manifestacao/50/gerar").param("idProposta", "70"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.versao").value(2));
+
+        mockMvc.perform(post("/api/termos-acordo/manifestacao/51/gerar"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.erro").exists());
+    }
+
+    @Test
     void deveRetornar400ParaRequisicaoInvalidaOuJsonMalFormado() throws Exception {
         // Conteúdo em branco
         mockMvc.perform(post("/api/termos-acordo")

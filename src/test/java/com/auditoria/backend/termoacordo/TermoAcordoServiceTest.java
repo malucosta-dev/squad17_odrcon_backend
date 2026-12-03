@@ -17,6 +17,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -116,8 +117,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveCriarRascunhoComVersaoInicialETravarProposta() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, true, "EM_ACORDO");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, true, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "CONCLUIDA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
         when(propostaRepository.findById(70)).thenReturn(Optional.of(proposta));
@@ -188,7 +189,7 @@ class TermoAcordoServiceTest {
     @Test
     void deveRejeitarCriacaoParaPropostaRecusada() {
         Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
         Proposta_solucao propostaRecusada = criarProposta(70, manifestacao, "RECUSADA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
@@ -252,8 +253,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveEmitirRascunhoSemAlterarStatusDaManifestacaoEBloquearReemissao() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, true, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "ACEITA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         TermoAcordo rascunho = new TermoAcordo(
@@ -271,8 +272,7 @@ class TermoAcordoServiceTest {
 
         TermoAcordoResponse emitido = service.emitir(10, auth);
         assertEquals(StatusTermoAcordo.EMITIDO, emitido.statusTermo());
-        // Garante que a emissão não marca automaticamente a manifestação como RESOLVIDA
-        assertEquals("EM_ACORDO", manifestacao.getStatus());
+        assertEquals("RESOLVIDA", manifestacao.getStatus());
         verify(manifestacaoRepository, never()).save(any());
 
         TermoAcordoException exJaEmitido = assertThrows(
@@ -341,8 +341,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveVersionarTermoEmitidoPreservandoVersaoAnterior() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "ACEITA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         TermoAcordo versao1 = new TermoAcordo(
@@ -382,8 +382,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveTraduzirViolacaoDeIntegridadeConcorrenteParaConflict409() {
         Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "ACEITA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
         when(propostaRepository.findById(70)).thenReturn(Optional.of(proposta));
@@ -461,26 +461,33 @@ class TermoAcordoServiceTest {
     }
 
     @Test
-    void deveRejeitarCriacaoParaPropostaPendenteSemAcordoOuManifestacaoResolvida() {
+    void deveRejeitarCriacaoParaManifestacaoNaoResolvidaOuPropostaNaoEfetiva() {
         Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
-        Manifestacao emAcordo = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Manifestacao resolvida = criarManifestacao(51, 1, false, "RESOLVIDA");
+        Manifestacao recebida = criarManifestacao(50, 1, false, "RECEBIDO");
+        Manifestacao emAcordo = criarManifestacao(51, 1, false, "EM_ACORDO");
+        Manifestacao aguardandoAssinatura = criarManifestacao(52, 1, false, "AGUARDANDO_ASSINATURA");
+        Manifestacao resolvida = criarManifestacao(53, 1, false, "RESOLVIDA");
 
-        Proposta_solucao pendente = criarProposta(70, emAcordo, true, "PENDENTE");
-        Proposta_solucao semAcordo = criarProposta(71, emAcordo, false, "ACEITA");
-        Proposta_solucao acordoNulo = criarProposta(72, emAcordo, null, "ACEITA");
-        Proposta_solucao emResolvida = criarProposta(73, resolvida, true, "ACEITA");
+        Proposta_solucao aceitaEmRecebida = criarProposta(70, recebida, true, "ACEITA");
+        Proposta_solucao aceitaEmAcordo = criarProposta(71, emAcordo, true, "ACEITA");
+        Proposta_solucao aceitaAguardandoAssinatura = criarProposta(72, aguardandoAssinatura, true, "ACEITA");
+        Proposta_solucao pendenteEmResolvida = criarProposta(73, resolvida, false, "PENDENTE");
+        Proposta_solucao aguardandoEmResolvida = criarProposta(74, resolvida, true, "AGUARDANDO_ACORDO");
 
-        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(emAcordo));
-        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(resolvida));
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(recebida));
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(emAcordo));
+        when(manifestacaoRepository.findById(52)).thenReturn(Optional.of(aguardandoAssinatura));
+        when(manifestacaoRepository.findById(53)).thenReturn(Optional.of(resolvida));
         when(termoAcordoRepository.travarPropostaParaVersionamento(70, 50)).thenReturn(Optional.of(70));
-        when(termoAcordoRepository.travarPropostaParaVersionamento(71, 50)).thenReturn(Optional.of(71));
-        when(termoAcordoRepository.travarPropostaParaVersionamento(72, 50)).thenReturn(Optional.of(72));
-        when(termoAcordoRepository.travarPropostaParaVersionamento(73, 51)).thenReturn(Optional.of(73));
-        when(propostaRepository.findById(70)).thenReturn(Optional.of(pendente));
-        when(propostaRepository.findById(71)).thenReturn(Optional.of(semAcordo));
-        when(propostaRepository.findById(72)).thenReturn(Optional.of(acordoNulo));
-        when(propostaRepository.findById(73)).thenReturn(Optional.of(emResolvida));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(71, 51)).thenReturn(Optional.of(71));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(72, 52)).thenReturn(Optional.of(72));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(73, 53)).thenReturn(Optional.of(73));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(74, 53)).thenReturn(Optional.of(74));
+        when(propostaRepository.findById(70)).thenReturn(Optional.of(aceitaEmRecebida));
+        when(propostaRepository.findById(71)).thenReturn(Optional.of(aceitaEmAcordo));
+        when(propostaRepository.findById(72)).thenReturn(Optional.of(aceitaAguardandoAssinatura));
+        when(propostaRepository.findById(73)).thenReturn(Optional.of(pendenteEmResolvida));
+        when(propostaRepository.findById(74)).thenReturn(Optional.of(aguardandoEmResolvida));
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
@@ -489,56 +496,63 @@ class TermoAcordoServiceTest {
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
-                () -> service.criarRascunho(new CriarTermoAcordoRequest(50, 71, "Texto"), auth)
+                () -> service.criarRascunho(new CriarTermoAcordoRequest(51, 71, "Texto"), auth)
         ).getStatus());
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
-                () -> service.criarRascunho(new CriarTermoAcordoRequest(50, 72, "Texto"), auth)
+                () -> service.criarRascunho(new CriarTermoAcordoRequest(52, 72, "Texto"), auth)
         ).getStatus());
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
-                () -> service.criarRascunho(new CriarTermoAcordoRequest(51, 73, "Texto"), auth)
+                () -> service.criarRascunho(new CriarTermoAcordoRequest(53, 73, "Texto"), auth)
+        ).getStatus());
+
+        assertEquals(HttpStatus.CONFLICT, assertThrows(
+                TermoAcordoException.class,
+                () -> service.criarRascunho(new CriarTermoAcordoRequest(53, 74, "Texto"), auth)
         ).getStatus());
 
         verify(termoAcordoRepository, never()).saveAndFlush(any());
     }
 
     @Test
-    void deveRejeitarEmissaoParaTermoCanceladoPropostaInvalidaOuOutroTermoEmitido() {
+    void deveRejeitarEmissaoParaTermoCanceladoPropostaInvalidaManifestacaoNaoResolvidaOuOutroTermoEmitido() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao emAcordo = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Manifestacao resolvida = criarManifestacao(51, 1, false, "RESOLVIDA");
+        Manifestacao resolvida = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Manifestacao emAcordo = criarManifestacao(51, 1, false, "EM_ACORDO");
+        Manifestacao aguardandoAssinatura = criarManifestacao(52, 1, false, "AGUARDANDO_ASSINATURA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         TermoAcordo cancelado = new TermoAcordo(1, 70, 50, null, 1, "Texto", StatusTermoAcordo.CANCELADO, agora, agora, null, agora);
         TermoAcordo rascunhoRecusada = new TermoAcordo(2, 71, 50, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
         TermoAcordo rascunhoPendente = new TermoAcordo(3, 72, 50, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
-        TermoAcordo rascunhoSemAcordo = new TermoAcordo(4, 73, 50, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
-        TermoAcordo rascunhoResolvida = new TermoAcordo(5, 74, 51, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
+        TermoAcordo rascunhoEmAcordo = new TermoAcordo(4, 73, 51, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
+        TermoAcordo rascunhoAguardando = new TermoAcordo(5, 74, 52, null, 1, "Texto", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
         TermoAcordo rascunhoOutroEmitido = new TermoAcordo(6, 75, 50, null, 2, "Texto v2", StatusTermoAcordo.RASCUNHO, agora, agora, null, null);
 
-        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(emAcordo));
-        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(resolvida));
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvida));
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(emAcordo));
+        when(manifestacaoRepository.findById(52)).thenReturn(Optional.of(aguardandoAssinatura));
         when(termoAcordoRepository.findById(1)).thenReturn(Optional.of(cancelado));
         when(termoAcordoRepository.findById(2)).thenReturn(Optional.of(rascunhoRecusada));
         when(termoAcordoRepository.findById(3)).thenReturn(Optional.of(rascunhoPendente));
-        when(termoAcordoRepository.findById(4)).thenReturn(Optional.of(rascunhoSemAcordo));
-        when(termoAcordoRepository.findById(5)).thenReturn(Optional.of(rascunhoResolvida));
+        when(termoAcordoRepository.findById(4)).thenReturn(Optional.of(rascunhoEmAcordo));
+        when(termoAcordoRepository.findById(5)).thenReturn(Optional.of(rascunhoAguardando));
         when(termoAcordoRepository.findById(6)).thenReturn(Optional.of(rascunhoOutroEmitido));
 
         when(termoAcordoRepository.travarPropostaParaVersionamento(71, 50)).thenReturn(Optional.of(71));
         when(termoAcordoRepository.travarPropostaParaVersionamento(72, 50)).thenReturn(Optional.of(72));
-        when(termoAcordoRepository.travarPropostaParaVersionamento(73, 50)).thenReturn(Optional.of(73));
-        when(termoAcordoRepository.travarPropostaParaVersionamento(74, 51)).thenReturn(Optional.of(74));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(73, 51)).thenReturn(Optional.of(73));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(74, 52)).thenReturn(Optional.of(74));
         when(termoAcordoRepository.travarPropostaParaVersionamento(75, 50)).thenReturn(Optional.of(75));
 
-        when(propostaRepository.findById(71)).thenReturn(Optional.of(criarProposta(71, emAcordo, true, "RECUSADA")));
-        when(propostaRepository.findById(72)).thenReturn(Optional.of(criarProposta(72, emAcordo, true, "PENDENTE")));
-        when(propostaRepository.findById(73)).thenReturn(Optional.of(criarProposta(73, emAcordo, false, "ACEITA")));
-        when(propostaRepository.findById(74)).thenReturn(Optional.of(criarProposta(74, resolvida, true, "ACEITA")));
-        when(propostaRepository.findById(75)).thenReturn(Optional.of(criarProposta(75, emAcordo, true, "ACEITA")));
+        when(propostaRepository.findById(71)).thenReturn(Optional.of(criarProposta(71, resolvida, false, "RECUSADA")));
+        when(propostaRepository.findById(72)).thenReturn(Optional.of(criarProposta(72, resolvida, false, "PENDENTE")));
+        when(propostaRepository.findById(73)).thenReturn(Optional.of(criarProposta(73, emAcordo, true, "ACEITA")));
+        when(propostaRepository.findById(74)).thenReturn(Optional.of(criarProposta(74, aguardandoAssinatura, true, "ACEITA")));
+        when(propostaRepository.findById(75)).thenReturn(Optional.of(criarProposta(75, resolvida, false, "CONCLUIDA")));
         when(termoAcordoRepository.existsByIdPropostaAndStatusTermo(75, StatusTermoAcordo.EMITIDO))
                 .thenReturn(true);
 
@@ -556,8 +570,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveGarantirLockPessimistaAntesDeLerPropostaParaEvitarToctou() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "AGUARDANDO_ASSINATURA");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, true, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "CONCLUIDA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
@@ -574,7 +588,7 @@ class TermoAcordoServiceTest {
         });
 
         TermoAcordoResponse resposta = service.criarRascunho(
-                new CriarTermoAcordoRequest(50, 70, "Compatível com AGUARDANDO_ASSINATURA"),
+                new CriarTermoAcordoRequest(50, 70, "Compatível com RESOLVIDA + CONCLUIDA"),
                 auth
         );
         assertEquals(100, resposta.idTermo());
@@ -615,9 +629,9 @@ class TermoAcordoServiceTest {
     @Test
     void deveClonarConteudoBaseNaNovaVersaoQuandoOmitidoERejeitarConteudoBrancoOuPropostaRecusada() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Proposta_solucao propostaAceita = criarProposta(70, manifestacao, true, "ACEITA");
-        Proposta_solucao propostaRecusada = criarProposta(71, manifestacao, true, "RECUSADA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao propostaAceita = criarProposta(70, manifestacao, false, "ACEITA");
+        Proposta_solucao propostaRecusada = criarProposta(71, manifestacao, false, "RECUSADA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         TermoAcordo baseAceita = new TermoAcordo(
@@ -669,8 +683,8 @@ class TermoAcordoServiceTest {
     @Test
     void deveTraduzirJpaSystemExceptionDeTriggerParaConflict409() {
         Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
-        Manifestacao manifestacao = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Proposta_solucao proposta = criarProposta(70, manifestacao, true, "ACEITA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Proposta_solucao proposta = criarProposta(70, manifestacao, false, "CONCLUIDA");
         OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
@@ -784,9 +798,9 @@ class TermoAcordoServiceTest {
     @Test
     void deveOcultarPropostaDeOutraEmpresaCom404() {
         Authentication authEmpresa1 = authEquipe(1, 10, "ROLE_ADMIN");
-        Manifestacao manifestacaoEmpresa1 = criarManifestacao(50, 1, false, "EM_ACORDO");
-        Manifestacao manifestacaoEmpresa2 = criarManifestacao(60, 2, false, "EM_ACORDO");
-        Proposta_solucao propostaEmpresa2 = criarProposta(88, manifestacaoEmpresa2, true, "ACEITA");
+        Manifestacao manifestacaoEmpresa1 = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Manifestacao manifestacaoEmpresa2 = criarManifestacao(60, 2, false, "RESOLVIDA");
+        Proposta_solucao propostaEmpresa2 = criarProposta(88, manifestacaoEmpresa2, false, "ACEITA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacaoEmpresa1));
         when(termoAcordoRepository.travarPropostaParaVersionamento(88, 50)).thenReturn(Optional.empty());
@@ -798,5 +812,260 @@ class TermoAcordoServiceTest {
         );
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
         verify(termoAcordoRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void deveGerarRascunhoAutomaticoParaReclamacaoResolvidaPreservandoDadosSemInformacoesFicticias() {
+        Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
+        LocalDateTime dataRegistro = LocalDateTime.of(2026, 12, 1, 10, 30);
+        LocalDateTime dataSolucao = LocalDateTime.of(2026, 12, 2, 14, 15);
+
+        Manifestacao resolvidaAnonima = new Manifestacao(
+                50, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", "MEDIA",
+                "Relato bruto original.", "Alteração de horário sem aviso prévio.",
+                null, null, 0, null, null,
+                dataRegistro, dataRegistro, "WEB", "987654321", true, "CONCLUIDO", null
+        );
+        Proposta_solucao solucaoConcluida = new Proposta_solucao(
+                70, resolvidaAnonima,
+                "Restabelecimento do turno anterior registrado pela equipe.",
+                false, "CONCLUIDA", dataSolucao, dataSolucao
+        );
+
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvidaAnonima));
+        when(propostaRepository.findByManifestacao_IdManifestacao(50)).thenReturn(List.of(solucaoConcluida));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(70, 50)).thenReturn(Optional.of(70));
+        when(propostaRepository.findById(70)).thenReturn(Optional.of(solucaoConcluida));
+        when(termoAcordoRepository.findMaxVersaoByIdProposta(70)).thenReturn(0);
+
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        when(termoAcordoRepository.saveAndFlush(any(TermoAcordo.class))).thenAnswer(inv -> {
+            TermoAcordo t = inv.getArgument(0);
+            return new TermoAcordo(
+                    200, t.getIdProposta(), t.getIdManifestacao(), null,
+                    t.getVersao(), t.getConteudo(), t.getStatusTermo(),
+                    agora, agora, null, null
+            );
+        });
+
+        TermoAcordoResponse gerado = service.gerarRascunhoAutomatico(50, null, auth);
+
+        assertEquals(200, gerado.idTermo());
+        assertEquals(70, gerado.idProposta());
+        assertEquals(50, gerado.idManifestacao());
+        assertEquals(1, gerado.versao());
+        assertEquals(StatusTermoAcordo.RASCUNHO, gerado.statusTermo());
+        assertTrue(gerado.manifestacaoAnonima());
+
+        String texto = gerado.conteudo();
+        assertTrue(texto.contains("TERMO DE ACORDO"));
+        assertTrue(texto.contains("Protocolo: 987654321"));
+        assertTrue(texto.contains("Status da manifestação: RESOLVIDA"));
+        assertTrue(texto.contains("Modalidade do registro: Anônima"));
+        assertTrue(texto.contains("Data de registro: 01/12/2026 10:30"));
+        assertTrue(texto.contains("Alteração de horário sem aviso prévio."));
+        assertTrue(texto.contains("Status da solução: CONCLUIDA"));
+        assertTrue(texto.contains("Data de registro da solução: 02/12/2026 14:15"));
+        assertTrue(texto.contains("Restabelecimento do turno anterior registrado pela equipe."));
+
+        // Garante que nenhuma cláusula, valor, prazo ou assinatura fictícia foi inventada
+        assertFalse(texto.contains("R$"));
+        assertFalse(texto.contains("Assinatura"));
+        assertFalse(texto.contains("multa"));
+        assertFalse(texto.contains("Relato bruto original."));
+
+        verify(termoAcordoRepository).travarPropostaParaVersionamento(70, 50);
+        verify(propostaRepository, never()).save(any());
+    }
+
+    @Test
+    void deveUsarDescricaoOriginalQuandoTratadaAusenteESemInventarDatasQuandoNulas() {
+        Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
+        Manifestacao resolvidaSemTratada = new Manifestacao(
+                51, 1, 1, 99, 10, "RECLAMACAO", "RESOLVIDA", null,
+                "Atraso recorrente no pagamento do adicional.", "   ",
+                null, null, 0, null, null,
+                null, null, "WEB", "111222333", false, "PENDENTE", null
+        );
+        Proposta_solucao propostaAceita = new Proposta_solucao(
+                71, resolvidaSemTratada,
+                "Regularização confirmada na folha do mês corrente.",
+                false, "ACEITA", null, null
+        );
+
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(resolvidaSemTratada));
+        when(propostaRepository.findByManifestacao_IdManifestacao(51)).thenReturn(List.of(propostaAceita));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(71, 51)).thenReturn(Optional.of(71));
+        when(propostaRepository.findById(71)).thenReturn(Optional.of(propostaAceita));
+        when(termoAcordoRepository.findMaxVersaoByIdProposta(71)).thenReturn(0);
+
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        when(termoAcordoRepository.saveAndFlush(any(TermoAcordo.class))).thenAnswer(inv -> {
+            TermoAcordo t = inv.getArgument(0);
+            return new TermoAcordo(
+                    201, t.getIdProposta(), t.getIdManifestacao(), null,
+                    t.getVersao(), t.getConteudo(), t.getStatusTermo(),
+                    agora, agora, null, null
+            );
+        });
+
+        TermoAcordoResponse gerado = service.gerarRascunhoAutomatico(51, null, auth);
+        String texto = gerado.conteudo();
+
+        assertTrue(texto.contains("Atraso recorrente no pagamento do adicional."));
+        assertTrue(texto.contains("Regularização confirmada na folha do mês corrente."));
+        assertTrue(texto.contains("Modalidade do registro: Identificada"));
+        assertFalse(texto.contains("Data de registro:"));
+        assertFalse(texto.contains("Data de registro da solução:"));
+    }
+
+    @Test
+    void deveRejeitarGeracaoAutomaticaParaReclamacaoNaoResolvida() {
+        Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
+        Manifestacao recebida = criarManifestacao(50, 1, false, "RECEBIDO");
+        Manifestacao emAcordo = criarManifestacao(51, 1, false, "EM_ACORDO");
+        Manifestacao aguardandoAssinatura = criarManifestacao(52, 1, false, "AGUARDANDO_ASSINATURA");
+
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(recebida));
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(emAcordo));
+        when(manifestacaoRepository.findById(52)).thenReturn(Optional.of(aguardandoAssinatura));
+
+        for (int idManifestacao : List.of(50, 51, 52)) {
+            TermoAcordoException ex = assertThrows(
+                    TermoAcordoException.class,
+                    () -> service.gerarRascunhoAutomatico(idManifestacao, null, auth)
+            );
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus(), "Esperado 409 para idManifestacao=" + idManifestacao);
+        }
+
+        verify(termoAcordoRepository, never()).saveAndFlush(any());
+        verify(propostaRepository, never()).save(any());
+    }
+
+    @Test
+    void deveRejeitarGeracaoAutomaticaParaReclamacaoResolvidaSemPropostaEfetivaSemCriarPropostaArtificial() {
+        Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
+        Manifestacao resolvidaSemProposta = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Manifestacao resolvidaSoComRecusada = criarManifestacao(51, 1, false, "RESOLVIDA");
+        Proposta_solucao recusada = criarProposta(70, resolvidaSoComRecusada, false, "RECUSADA");
+        Proposta_solucao pendente = criarProposta(71, resolvidaSoComRecusada, false, "PENDENTE");
+
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvidaSemProposta));
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(resolvidaSoComRecusada));
+        when(propostaRepository.findByManifestacao_IdManifestacao(50)).thenReturn(List.of());
+        when(propostaRepository.findByManifestacao_IdManifestacao(51)).thenReturn(List.of(recusada, pendente));
+
+        TermoAcordoException exSemProposta = assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(50, null, auth)
+        );
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, exSemProposta.getStatus());
+
+        TermoAcordoException exSemEfetiva = assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(51, null, auth)
+        );
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, exSemEfetiva.getStatus());
+
+        verify(propostaRepository, never()).save(any());
+        verify(termoAcordoRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void deveRejeitarGeracaoAutomaticaQuandoFaltarConteudoEssencial() {
+        Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
+
+        Manifestacao semProtocolo = new Manifestacao(
+                50, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", null,
+                "Relato válido", null, null, null, 0, null, null,
+                null, null, "WEB", "   ", true, "CONCLUIDO", null
+        );
+        Proposta_solucao solucao50 = criarProposta(70, semProtocolo, false, "CONCLUIDA");
+
+        Manifestacao semRelato = new Manifestacao(
+                51, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", null,
+                "   ", null, null, null, 0, null, null,
+                null, null, "WEB", "123456789", true, "CONCLUIDO", null
+        );
+        Proposta_solucao solucao51 = criarProposta(71, semRelato, false, "CONCLUIDA");
+
+        Manifestacao comRelato = criarManifestacao(52, 1, true, "RESOLVIDA");
+        Proposta_solucao solucaoVazia = new Proposta_solucao(
+                72, comRelato, "   ", false, "ACEITA", null, null
+        );
+
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(semProtocolo));
+        when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(semRelato));
+        when(manifestacaoRepository.findById(52)).thenReturn(Optional.of(comRelato));
+        when(propostaRepository.findByManifestacao_IdManifestacao(50)).thenReturn(List.of(solucao50));
+        when(propostaRepository.findByManifestacao_IdManifestacao(51)).thenReturn(List.of(solucao51));
+        when(propostaRepository.findByManifestacao_IdManifestacao(52)).thenReturn(List.of(solucaoVazia));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(70, 50)).thenReturn(Optional.of(70));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(71, 51)).thenReturn(Optional.of(71));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(72, 52)).thenReturn(Optional.of(72));
+        when(propostaRepository.findById(70)).thenReturn(Optional.of(solucao50));
+        when(propostaRepository.findById(71)).thenReturn(Optional.of(solucao51));
+        when(propostaRepository.findById(72)).thenReturn(Optional.of(solucaoVazia));
+
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(50, null, auth)
+        ).getStatus());
+
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(51, null, auth)
+        ).getStatus());
+
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(52, null, auth)
+        ).getStatus());
+
+        verify(termoAcordoRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void deveSelecionarPropostaAceitaEntreMultiplasPropostasEValidarIncompatibilidadeNaGeracao() {
+        Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
+        Manifestacao resolvida = criarManifestacao(50, 1, false, "RESOLVIDA");
+        Manifestacao outraManifestacao = criarManifestacao(51, 1, false, "RESOLVIDA");
+
+        Proposta_solucao recusada = criarProposta(70, resolvida, false, "RECUSADA");
+        Proposta_solucao concluida = criarProposta(71, resolvida, false, "CONCLUIDA");
+        Proposta_solucao aceita = new Proposta_solucao(
+                72, resolvida, "Solução aceita pelas partes.", false, "ACEITA", null, null
+        );
+        Proposta_solucao deOutraManifestacao = criarProposta(90, outraManifestacao, false, "ACEITA");
+
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvida));
+        when(propostaRepository.findByManifestacao_IdManifestacao(50))
+                .thenReturn(List.of(recusada, concluida, aceita));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(72, 50)).thenReturn(Optional.of(72));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(90, 50)).thenReturn(Optional.empty());
+        when(propostaRepository.findById(72)).thenReturn(Optional.of(aceita));
+        when(propostaRepository.findById(90)).thenReturn(Optional.of(deOutraManifestacao));
+        when(termoAcordoRepository.findMaxVersaoByIdProposta(72)).thenReturn(0);
+
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        when(termoAcordoRepository.saveAndFlush(any(TermoAcordo.class))).thenAnswer(inv -> {
+            TermoAcordo t = inv.getArgument(0);
+            return new TermoAcordo(
+                    202, t.getIdProposta(), t.getIdManifestacao(), null,
+                    t.getVersao(), t.getConteudo(), t.getStatusTermo(),
+                    agora, agora, null, null
+            );
+        });
+
+        TermoAcordoResponse gerado = service.gerarRascunhoAutomatico(50, null, auth);
+        assertEquals(72, gerado.idProposta());
+        assertTrue(gerado.conteudo().contains("Solução aceita pelas partes."));
+
+        // Proposta explícita pertencente a outra manifestação -> 400 Bad Request
+        TermoAcordoException exIncompativel = assertThrows(
+                TermoAcordoException.class,
+                () -> service.gerarRascunhoAutomatico(50, 90, auth)
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, exIncompativel.getStatus());
     }
 }
