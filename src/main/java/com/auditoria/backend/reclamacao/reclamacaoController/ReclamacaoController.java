@@ -18,17 +18,27 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.security.SecureRandom;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
+import java.util.Set;
 
 import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import java.util.List;
 
+import static com.auditoria.backend.solucao.SolucaoController.PERFIS_EQUIPE;
+
 @RestController
 @RequestMapping("/api/reclamacao")
 @CrossOrigin(origins = "http://localhost:5173")
 public class ReclamacaoController {
+    private static final Set<String> PERFIS_EQUIPE = Set.of(
+            "ROLE_ADMIN", "ROLE_RESPONSAVEL", "ROLE_COLABORADOR"
+    );
+
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     @Autowired
     private ManifestacaoRepository manifestacaoRepository;
@@ -53,7 +63,7 @@ public class ReclamacaoController {
 
     @PostMapping
     @Transactional
-    public ResponseEntity<String> fazerReclamacao(
+    public ResponseEntity<?> fazerReclamacao(
             @ModelAttribute ReclamacaoFormDTO form,
             Authentication authentication
     ) {
@@ -116,6 +126,7 @@ public class ReclamacaoController {
         anexoService.validar(form.arquivo());
         duplicidadeService.validarERegistrar(form.reclamacao());
 
+        String protocolo = Integer.toString(100_000_000 + RANDOM.nextInt(900_000_000));
         Manifestacao manifestacaoSalva = manifestacaoRepository.save(new Manifestacao(
                 null,                         // idManifestacao
                 idUnidade,                    // idUnidade
@@ -135,7 +146,7 @@ public class ReclamacaoController {
                 null,                         // criadoEm
                 null,                         // atualizadoEm
                 "WEB",                        // canal
-                UUID.randomUUID().toString(), // protocoloUnico
+                protocolo,                    // protocoloUnico
                 anonimo,                      // anonimo
                 "PENDENTE",                   // statusProcessamento
                 null                          // nivelGravidade
