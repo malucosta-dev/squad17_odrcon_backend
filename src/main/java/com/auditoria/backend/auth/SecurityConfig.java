@@ -72,6 +72,18 @@ public class SecurityConfig {
                     "/api/auth/me"
                 ).authenticated();
 
+                //Permite que a busca por protocolo seja acessada por qualquer perfil
+                auth.requestMatchers(
+                        HttpMethod.GET,
+                        "/api/reclamacao/protocolo/**"
+                ).permitAll();
+
+                //Restringe permissao da rota /minhas para o perfil do cliente
+                auth.requestMatchers(
+                        HttpMethod.GET,
+                        "/api/reclamacao/minhas"
+                ).hasRole("CLIENTE");
+
                 if (desenvolvimento) {
                     // Liberação temporária para testes locais.
                     auth.anyRequest().permitAll();

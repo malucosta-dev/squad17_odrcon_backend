@@ -13,4 +13,7 @@ public interface ManifestacaoRepository extends JpaRepository<Manifestacao, Inte
 
     List<Manifestacao> findByIdSolicitanteAndIdEmpresaOrderByCriadoEmDesc(
             Integer idSolicitante, Integer idEmpresa); //<-- Lista as reclamacoes na area do cliente
+
+    List<Manifestacao> findByIdEmpresaOrderByCriadoEmDesc(
+            Integer idEmpresa); //<-- Lista todas as reclamações da empresa (uso admin)
 }
