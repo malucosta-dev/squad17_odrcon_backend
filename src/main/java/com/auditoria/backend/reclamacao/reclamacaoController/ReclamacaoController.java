@@ -22,6 +22,7 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -32,6 +33,9 @@ import static com.auditoria.backend.solucao.SolucaoController.PERFIS_EQUIPE;
 @RequestMapping("/api/reclamacao")
 @CrossOrigin(origins = "http://localhost:5173")
 public class ReclamacaoController {
+    private static final Set<String> PERFIS_EQUIPE = Set.of(
+            "ROLE_ADMIN", "ROLE_RESPONSAVEL", "ROLE_COLABORADOR"
+    );
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
