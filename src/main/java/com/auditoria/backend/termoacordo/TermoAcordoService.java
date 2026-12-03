@@ -1,0 +1,509 @@
+package com.auditoria.backend.termoacordo;
+
+import com.auditoria.backend.auth.Usuario;
+import com.auditoria.backend.auth.UsuarioRepository;
+import com.auditoria.backend.manifestacao.Manifestacao;
+import com.auditoria.backend.manifestacao.ManifestacaoRepository;
+import com.auditoria.backend.solucao.Proposta_solucao;
+import com.auditoria.backend.solucao.Proposta_solucaoRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.orm.jpa.JpaSystemException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+@Service
+public class TermoAcordoService {
+
+    private static final Set<String> PERFIS_AUTORIZADOS_SESSAO = Set.of(
+            "ROLE_ADMIN",
+            "ROLE_RESPONSAVEL",
+            "ROLE_COLABORADOR"
+    );
+
+    private static final Set<String> PERFIS_AUTORIZADOS_BANCO = Set.of(
+            "ADMIN",
+            "RESPONSAVEL",
+            "COLABORADOR"
+    );
+
+    private static final int TAMANHO_MAXIMO_CONTEUDO = 20_000;
+
+    private final TermoAcordoRepository termoAcordoRepository;
+    private final ManifestacaoRepository manifestacaoRepository;
+    private final Proposta_solucaoRepository propostaRepository;
+    private final UsuarioRepository usuarioRepository;
+
+    public TermoAcordoService(
+            TermoAcordoRepository termoAcordoRepository,
+            ManifestacaoRepository manifestacaoRepository,
+            Proposta_solucaoRepository propostaRepository,
+            UsuarioRepository usuarioRepository
+    ) {
+        this.termoAcordoRepository = termoAcordoRepository;
+        this.manifestacaoRepository = manifestacaoRepository;
+        this.propostaRepository = propostaRepository;
+        this.usuarioRepository = usuarioRepository;
+    }
+
+    @Transactional
+    public TermoAcordoResponse criarRascunho(
+            CriarTermoAcordoRequest request,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        String conteudoLimpo = validarConteudo(request.conteudo());
+
+        Manifestacao manifestacao = buscarManifestacaoDaEmpresa(
+                request.idManifestacao(),
+                usuario.getIdEmpresa()
+        );
+
+        Proposta_solucao proposta = travarEValidarPropostaElegivel(
+                request.idProposta(),
+                manifestacao
+        );
+
+        TermoAcordo salvo = criarProximaVersaoJaTravada(
+                proposta.getIdProposta(),
+                manifestacao.getIdManifestacao(),
+                conteudoLimpo
+        );
+
+        return TermoAcordoResponse.de(salvo, manifestacao);
+    }
+
+    @Transactional(readOnly = true)
+    public TermoAcordoResponse consultarPorId(
+            Integer idTermo,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.getIdEmpresa());
+        return TermoAcordoResponse.de(registro.termo(), registro.manifestacao());
+    }
+
+    @Transactional(readOnly = true)
+    public List<TermoAcordoResponse> listarPorManifestacao(
+            Integer idManifestacao,
+            Integer idProposta,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        Manifestacao manifestacao = buscarManifestacaoDaEmpresa(
+                idManifestacao,
+                usuario.getIdEmpresa()
+        );
+
+        List<TermoAcordo> termos;
+        if (idProposta != null) {
+            validarPropostaVinculada(idProposta, manifestacao);
+            termos = termoAcordoRepository
+                    .findByIdManifestacaoAndIdPropostaOrderByVersaoDesc(
+                            manifestacao.getIdManifestacao(),
+                            idProposta
+                    );
+        } else {
+            termos = termoAcordoRepository
+                    .findByIdManifestacaoOrderByIdPropostaAscVersaoDesc(
+                            manifestacao.getIdManifestacao()
+                    );
+        }
+
+        return termos.stream()
+                .map(termo -> TermoAcordoResponse.de(termo, manifestacao))
+                .toList();
+    }
+
+    @Transactional
+    public TermoAcordoResponse atualizarRascunho(
+            Integer idTermo,
+            AtualizarTermoAcordoRequest request,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        String conteudoLimpo = validarConteudo(request.conteudo());
+
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.getIdEmpresa());
+        TermoAcordo termo = registro.termo();
+
+        if (termo.getStatusTermo() == StatusTermoAcordo.EMITIDO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "O texto de um termo emitido não pode ser alterado. Crie uma nova versão."
+            );
+        }
+
+        if (termo.getStatusTermo() == StatusTermoAcordo.CANCELADO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Um termo cancelado não pode ser alterado."
+            );
+        }
+
+        termo.atualizarConteudoRascunho(conteudoLimpo);
+        TermoAcordo atualizado = salvarComTratamentoDeIntegridade(termo);
+
+        return TermoAcordoResponse.de(atualizado, registro.manifestacao());
+    }
+
+    @Transactional
+    public TermoAcordoResponse emitir(
+            Integer idTermo,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.getIdEmpresa());
+        TermoAcordo termo = registro.termo();
+
+        if (termo.getStatusTermo() == StatusTermoAcordo.EMITIDO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Este termo de acordo já foi emitido."
+            );
+        }
+
+        if (termo.getStatusTermo() == StatusTermoAcordo.CANCELADO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Não é possível emitir um termo de acordo cancelado."
+            );
+        }
+
+        Manifestacao manifestacao = registro.manifestacao();
+        travarEValidarPropostaElegivel(termo.getIdProposta(), manifestacao);
+
+        if (termoAcordoRepository.existsByIdPropostaAndStatusTermo(
+                termo.getIdProposta(),
+                StatusTermoAcordo.EMITIDO
+        )) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Já existe um termo de acordo emitido para esta proposta. Cancele o termo vigente antes de emitir uma nova versão."
+            );
+        }
+
+        validarConteudo(termo.getConteudo());
+        termo.emitir();
+
+        TermoAcordo emitido = salvarComTratamentoDeIntegridade(termo);
+        return TermoAcordoResponse.de(emitido, manifestacao);
+    }
+
+    @Transactional
+    public TermoAcordoResponse cancelar(
+            Integer idTermo,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.getIdEmpresa());
+        TermoAcordo termo = registro.termo();
+
+        if (termo.getStatusTermo() == StatusTermoAcordo.CANCELADO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Este termo de acordo já está cancelado."
+            );
+        }
+
+        termo.cancelar();
+
+        TermoAcordo cancelado = salvarComTratamentoDeIntegridade(termo);
+        return TermoAcordoResponse.de(cancelado, registro.manifestacao());
+    }
+
+    @Transactional
+    public void excluirRascunho(
+            Integer idTermo,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.getIdEmpresa());
+        TermoAcordo termo = registro.termo();
+
+        if (termo.getStatusTermo() != StatusTermoAcordo.RASCUNHO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Termos emitidos ou cancelados não podem ser excluídos."
+            );
+        }
+
+        try {
+            termoAcordoRepository.delete(termo);
+            termoAcordoRepository.flush();
+        } catch (DataIntegrityViolationException | JpaSystemException ex) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Não foi possível excluir o termo de acordo devido às regras de integridade.",
+                    ex
+            );
+        }
+    }
+
+    @Transactional
+    public TermoAcordoResponse criarNovaVersao(
+            Integer idTermoBase,
+            CriarVersaoTermoAcordoRequest request,
+            Authentication authentication
+    ) {
+        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermoBase, usuario.getIdEmpresa());
+        TermoAcordo termoBase = registro.termo();
+        Manifestacao manifestacao = registro.manifestacao();
+
+        String conteudoNovo;
+        if (request != null && request.conteudo() != null) {
+            conteudoNovo = validarConteudo(request.conteudo());
+        } else {
+            conteudoNovo = validarConteudo(termoBase.getConteudo());
+        }
+
+        travarEValidarPropostaElegivel(termoBase.getIdProposta(), manifestacao);
+
+        TermoAcordo novaVersao = criarProximaVersaoJaTravada(
+                termoBase.getIdProposta(),
+                manifestacao.getIdManifestacao(),
+                conteudoNovo
+        );
+
+        return TermoAcordoResponse.de(novaVersao, manifestacao);
+    }
+
+    private Proposta_solucao travarEValidarPropostaElegivel(
+            Integer idProposta,
+            Manifestacao manifestacao
+    ) {
+        // Adquire o lock pessimista antes de ler a proposta no JPA para eliminar janela TOCTOU.
+        // Como a manifestação já pertence à empresa autenticada, este filtro só trava propostas dessa empresa.
+        Optional<Integer> propostaTravada = termoAcordoRepository.travarPropostaParaVersionamento(
+                idProposta,
+                manifestacao.getIdManifestacao()
+        );
+
+        if (propostaTravada.isEmpty()) {
+            // Diferencia 404 (inexistente ou de outra empresa) de 400 (outra manifestação da mesma empresa).
+            validarPropostaVinculada(idProposta, manifestacao);
+            throw new TermoAcordoException(
+                    HttpStatus.NOT_FOUND,
+                    "Proposta de solução não encontrada para a manifestação informada."
+            );
+        }
+
+        Proposta_solucao proposta = validarPropostaVinculada(idProposta, manifestacao);
+        validarElegibilidadeParaTermo(manifestacao, proposta);
+        return proposta;
+    }
+
+    private void validarElegibilidadeParaTermo(
+            Manifestacao manifestacao,
+            Proposta_solucao proposta
+    ) {
+        if ("RESOLVIDA".equalsIgnoreCase(manifestacao.getStatus())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Não é possível criar ou emitir termo de acordo para uma manifestação já resolvida."
+            );
+        }
+
+        if (!Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "A proposta de solução selecionada não prevê a formalização de termo de acordo."
+            );
+        }
+
+        if ("RECUSADA".equalsIgnoreCase(proposta.getStatusProposta())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Não é possível operar termo de acordo para uma proposta recusada."
+            );
+        }
+
+        if (!"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "A proposta de solução precisa estar aceita para formalizar um termo de acordo."
+            );
+        }
+    }
+
+    private TermoAcordo criarProximaVersaoJaTravada(
+            Integer idProposta,
+            Integer idManifestacao,
+            String conteudoLimpo
+    ) {
+        Integer ultimaVersao = termoAcordoRepository.findMaxVersaoByIdProposta(idProposta);
+        int proximaVersao = (ultimaVersao == null || ultimaVersao < 0 ? 0 : ultimaVersao) + 1;
+
+        TermoAcordo novoTermo = new TermoAcordo(
+                idProposta,
+                idManifestacao,
+                proximaVersao,
+                conteudoLimpo
+        );
+
+        return salvarComTratamentoDeIntegridade(novoTermo);
+    }
+
+    private TermoAcordo salvarComTratamentoDeIntegridade(TermoAcordo termo) {
+        try {
+            return termoAcordoRepository.saveAndFlush(termo);
+        } catch (DataIntegrityViolationException | JpaSystemException ex) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Conflito de integridade ao salvar o termo de acordo. Verifique a versão ou o vínculo com a proposta.",
+                    ex
+            );
+        }
+    }
+
+    private Usuario validarUsuarioEquipeAutenticado(Authentication authentication) {
+        if (authentication == null
+                || authentication instanceof AnonymousAuthenticationToken
+                || !authentication.isAuthenticated()) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Autenticação obrigatória para gerenciar termos de acordo."
+            );
+        }
+
+        boolean possuiPerfilAutorizado = authentication.getAuthorities() != null
+                && authentication.getAuthorities().stream()
+                .anyMatch(authority -> PERFIS_AUTORIZADOS_SESSAO.contains(authority.getAuthority()));
+
+        if (!possuiPerfilAutorizado) {
+            throw new TermoAcordoException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não tem permissão para gerenciar termos de acordo."
+            );
+        }
+
+        String principal = authentication.getName();
+        if (principal == null || principal.isBlank()) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Sessão inválida. Faça login novamente."
+            );
+        }
+
+        // Padrão da sessão ODRCON: "idEmpresa:idUsuario" (ver AuthController).
+        String[] identificacao = principal.split(":", -1);
+        if (identificacao.length != 2) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Sessão inválida. Faça login novamente."
+            );
+        }
+
+        Integer idEmpresaSessao;
+        Integer idUsuarioSessao;
+        try {
+            idEmpresaSessao = Integer.valueOf(identificacao[0]);
+            idUsuarioSessao = Integer.valueOf(identificacao[1]);
+        } catch (NumberFormatException ex) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Sessão inválida. Faça login novamente."
+            );
+        }
+
+        Usuario usuario = usuarioRepository.findById(idUsuarioSessao)
+                .filter(u -> idEmpresaSessao.equals(u.getIdEmpresa()))
+                .filter(u -> Boolean.TRUE.equals(u.getAtivo()))
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Sessão inválida ou usuário inativo."
+                ));
+
+        if (usuario.getPerfilUsuario() == null
+                || !PERFIS_AUTORIZADOS_BANCO.contains(usuario.getPerfilUsuario())) {
+            throw new TermoAcordoException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não tem permissão para gerenciar termos de acordo."
+            );
+        }
+
+        return usuario;
+    }
+
+    private Manifestacao buscarManifestacaoDaEmpresa(Integer idManifestacao, Integer idEmpresa) {
+        // Devolve 404 mesmo se a manifestação existir em outra empresa para evitar enumeração.
+        return manifestacaoRepository.findById(idManifestacao)
+                .filter(manifestacao -> Objects.equals(idEmpresa, manifestacao.getIdEmpresa()))
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.NOT_FOUND,
+                        "Manifestação não encontrada."
+                ));
+    }
+
+    private Proposta_solucao validarPropostaVinculada(Integer idProposta, Manifestacao manifestacao) {
+        Proposta_solucao proposta = propostaRepository.findById(idProposta)
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.NOT_FOUND,
+                        "Proposta de solução não encontrada."
+                ));
+
+        Manifestacao manifestacaoDaProposta = proposta.getManifestacao();
+        if (manifestacaoDaProposta == null
+                || !Objects.equals(manifestacao.getIdEmpresa(), manifestacaoDaProposta.getIdEmpresa())) {
+            throw new TermoAcordoException(
+                    HttpStatus.NOT_FOUND,
+                    "Proposta de solução não encontrada."
+            );
+        }
+
+        if (!Objects.equals(manifestacao.getIdManifestacao(), manifestacaoDaProposta.getIdManifestacao())) {
+            throw new TermoAcordoException(
+                    HttpStatus.BAD_REQUEST,
+                    "A proposta de solução informada não pertence à manifestação especificada."
+            );
+        }
+
+        return proposta;
+    }
+
+    private TermoComManifestacao buscarTermoDaEmpresa(Integer idTermo, Integer idEmpresa) {
+        TermoAcordo termo = termoAcordoRepository.findById(idTermo)
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.NOT_FOUND,
+                        "Termo de acordo não encontrado."
+                ));
+
+        Manifestacao manifestacao = manifestacaoRepository.findById(termo.getIdManifestacao())
+                .filter(m -> Objects.equals(idEmpresa, m.getIdEmpresa()))
+                .orElseThrow(() -> new TermoAcordoException(
+                        HttpStatus.NOT_FOUND,
+                        "Termo de acordo não encontrado."
+                ));
+
+        return new TermoComManifestacao(termo, manifestacao);
+    }
+
+    private String validarConteudo(String conteudo) {
+        if (conteudo == null || conteudo.isBlank()) {
+            throw new TermoAcordoException(
+                    HttpStatus.BAD_REQUEST,
+                    "O conteúdo do termo de acordo é obrigatório."
+            );
+        }
+
+        String limpo = conteudo.trim();
+        if (limpo.length() > TAMANHO_MAXIMO_CONTEUDO) {
+            throw new TermoAcordoException(
+                    HttpStatus.BAD_REQUEST,
+                    "O conteúdo do termo de acordo deve ter no máximo 20000 caracteres."
+            );
+        }
+
+        return limpo;
+    }
+
+    private record TermoComManifestacao(TermoAcordo termo, Manifestacao manifestacao) {}
+}
