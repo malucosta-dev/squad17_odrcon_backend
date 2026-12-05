@@ -84,6 +84,11 @@ public class SecurityConfig {
                         "/api/reclamacao/minhas"
                 ).hasRole("CLIENTE");
 
+                auth.requestMatchers(
+                    HttpMethod.POST,
+                    "/api/who5/avaliacoes"
+                ).hasAnyRole("ADMIN", "RESPONSAVEL", "COLABORADOR");
+
                 if (desenvolvimento) {
                     // Liberação temporária para testes locais.
                     auth.anyRequest().permitAll();
