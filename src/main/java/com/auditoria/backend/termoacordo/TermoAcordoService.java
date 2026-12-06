@@ -24,6 +24,7 @@ import java.util.Set;
 @Service
 public class TermoAcordoService {
 
+    private static final String STATUS_MANIFESTACAO_AGUARDANDO_ASSINATURA = "AGUARDANDO_ASSINATURA";
     private static final String STATUS_MANIFESTACAO_RESOLVIDA = "RESOLVIDA";
 
     private static final Set<String> STATUS_PROPOSTA_EFETIVA = Set.of(
@@ -101,10 +102,10 @@ public class TermoAcordoService {
                 usuario.getIdEmpresa()
         );
 
-        if (!manifestacaoResolvida(manifestacao)) {
+        if (!manifestacaoElegivelParaTermo(manifestacao)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "O termo de acordo só pode ser gerado para uma manifestação resolvida."
+                    "O termo de acordo só pode ser gerado para uma manifestação em AGUARDANDO_ASSINATURA ou RESOLVIDA."
             );
         }
 
@@ -117,6 +118,26 @@ public class TermoAcordoService {
                 manifestacao
         );
 
+        if (termoAcordoRepository.existsByIdPropostaAndStatusTermo(
+                propostaEfetiva.getIdProposta(),
+                StatusTermoAcordo.RASCUNHO
+        )) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Já existe um termo de acordo em rascunho para esta proposta."
+            );
+        }
+
+        if (termoAcordoRepository.existsByIdPropostaAndStatusTermo(
+                propostaEfetiva.getIdProposta(),
+                StatusTermoAcordo.EMITIDO
+        )) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Já existe um termo de acordo emitido para esta proposta. Crie uma nova versão a partir do termo existente."
+            );
+        }
+
         String conteudoGerado = validarConteudo(
                 GeradorConteudoTermoAcordo.gerar(manifestacao, propostaEfetiva)
         );
@@ -128,6 +149,102 @@ public class TermoAcordoService {
         );
 
         return TermoAcordoResponse.de(salvo, manifestacao);
+    }
+
+    /**
+     * Garante, de forma idempotente e dentro da mesma transação do aceite da proposta,
+     * a geração e emissão automática do Termo de Acordo (status final EMITIDO) quando
+     * a manifestação entra em AGUARDANDO_ASSINATURA com proposta ACEITA e desejaAcordo=true.
+     *
+     * Respeita integralmente a trigger PostgreSQL trg_controlar_termo_acordo:
+     * 1) INSERT inicial em RASCUNHO (obrigatório na trigger BEFORE INSERT);
+     * 2) UPDATE imediato para EMITIDO na mesma transação (preenche emitido_em via trigger).
+     *
+     * Não modifica retroativamente termos já existentes. Qualquer falha lança
+     * TermoAcordoException (RuntimeException), provocando rollback integral da transação.
+     */
+    @Transactional
+    public TermoAcordoResponse garantirTermoEmitidoAutomaticamenteParaAcordoAceito(
+            Manifestacao manifestacao,
+            Proposta_solucao proposta
+    ) {
+        if (manifestacao == null
+                || proposta == null
+                || manifestacao.getIdManifestacao() == null
+                || proposta.getIdProposta() == null) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    "Dados insuficientes para gerar automaticamente o termo de acordo."
+            );
+        }
+
+        Manifestacao manifestacaoDaProposta = proposta.getManifestacao();
+        if (manifestacaoDaProposta == null
+                || !Objects.equals(manifestacao.getIdManifestacao(), manifestacaoDaProposta.getIdManifestacao())
+                || !Objects.equals(manifestacao.getIdEmpresa(), manifestacaoDaProposta.getIdEmpresa())) {
+            throw new TermoAcordoException(
+                    HttpStatus.BAD_REQUEST,
+                    "A proposta aceita não pertence à manifestação informada."
+            );
+        }
+
+        if (!manifestacaoAguardandoAssinatura(manifestacao)
+                || !"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())
+                || !Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "A geração automática no aceite exige manifestação em AGUARDANDO_ASSINATURA, proposta ACEITA e desejaAcordo=true."
+            );
+        }
+
+        termoAcordoRepository.travarPropostaParaVersionamento(
+                proposta.getIdProposta(),
+                manifestacao.getIdManifestacao()
+        ).orElseThrow(() -> new TermoAcordoException(
+                HttpStatus.NOT_FOUND,
+                "Proposta de solução não encontrada para a manifestação informada."
+        ));
+
+        // Idempotência sob lock pessimista:
+        // - Se já existir termo EMITIDO, preserva esse termo e não duplica.
+        // - Se existir apenas RASCUNHO ou CANCELADO, preserva-o sem modificar retroativamente
+        //   e falha com 409 Conflict (provocando rollback do aceite).
+        Optional<TermoAcordo> emitidoExistente = termoAcordoRepository
+                .findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(
+                        proposta.getIdProposta(),
+                        StatusTermoAcordo.EMITIDO
+                );
+        if (emitidoExistente.isPresent()) {
+            return TermoAcordoResponse.de(emitidoExistente.get(), manifestacao);
+        }
+
+        Optional<TermoAcordo> existenteNaoEmitido = termoAcordoRepository
+                .findFirstByIdPropostaOrderByVersaoDesc(proposta.getIdProposta());
+        if (existenteNaoEmitido.isPresent()) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Já existe um termo de acordo com status "
+                            + existenteNaoEmitido.get().getStatusTermo()
+                            + " para esta proposta. Não é possível emitir automaticamente sem revisão."
+            );
+        }
+
+        String conteudoGerado = validarConteudo(
+                GeradorConteudoTermoAcordo.gerar(manifestacao, proposta)
+        );
+
+        // Passo 1 (INSERT): trigger PostgreSQL exige que todo novo termo inicie como RASCUNHO.
+        TermoAcordo rascunhoSalvo = criarProximaVersaoJaTravada(
+                proposta.getIdProposta(),
+                manifestacao.getIdManifestacao(),
+                conteudoGerado
+        );
+
+        // Passo 2 (UPDATE na mesma transação): promove para EMITIDO e aciona emitido_em na trigger.
+        rascunhoSalvo.emitir();
+        TermoAcordo emitido = salvarComTratamentoDeIntegridade(rascunhoSalvo);
+
+        return TermoAcordoResponse.de(emitido, manifestacao);
     }
 
     @Transactional(readOnly = true)
@@ -355,10 +472,10 @@ public class TermoAcordoService {
             Manifestacao manifestacao,
             Proposta_solucao proposta
     ) {
-        if (!manifestacaoResolvida(manifestacao)) {
+        if (!manifestacaoElegivelParaTermo(manifestacao)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "O termo de acordo só pode ser gerado, versionado ou emitido para uma manifestação resolvida."
+                    "O termo de acordo só pode ser gerado, versionado ou emitido para uma manifestação em AGUARDANDO_ASSINATURA ou RESOLVIDA."
             );
         }
 
@@ -367,6 +484,23 @@ public class TermoAcordoService {
                     HttpStatus.CONFLICT,
                     "Não é possível operar termo de acordo para uma proposta recusada."
             );
+        }
+
+        if (manifestacaoAguardandoAssinatura(manifestacao)) {
+            if (!Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+                throw new TermoAcordoException(
+                        HttpStatus.CONFLICT,
+                        "A proposta vinculada precisa prever acordo (desejaAcordo=true) para formalizar o termo em AGUARDANDO_ASSINATURA."
+                );
+            }
+
+            if (!"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())) {
+                throw new TermoAcordoException(
+                        HttpStatus.CONFLICT,
+                        "A proposta de solução precisa estar aceita para formalizar um termo de acordo."
+                );
+            }
+            return;
         }
 
         if (!propostaEfetiva(proposta)) {
@@ -381,8 +515,12 @@ public class TermoAcordoService {
         List<Proposta_solucao> propostas = propostaRepository
                 .findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao());
 
+        boolean aguardandoAssinatura = manifestacaoAguardandoAssinatura(manifestacao);
+
         return propostas.stream()
-                .filter(this::propostaEfetiva)
+                .filter(p -> aguardandoAssinatura
+                        ? ("ACEITA".equalsIgnoreCase(p.getStatusProposta()) && Boolean.TRUE.equals(p.getDesejaAcordo()))
+                        : propostaEfetiva(p))
                 .max(Comparator
                         .comparingInt((Proposta_solucao p) -> "ACEITA".equalsIgnoreCase(p.getStatusProposta()) ? 2 : 1)
                         .thenComparing(
@@ -395,8 +533,20 @@ public class TermoAcordoService {
                         ))
                 .orElseThrow(() -> new TermoAcordoException(
                         HttpStatus.UNPROCESSABLE_CONTENT,
-                        "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
+                        aguardandoAssinatura
+                                ? "A manifestação em AGUARDANDO_ASSINATURA não possui proposta aceita com interesse em acordo vinculada para gerar o termo."
+                                : "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
                 ));
+    }
+
+    private boolean manifestacaoElegivelParaTermo(Manifestacao manifestacao) {
+        return manifestacaoAguardandoAssinatura(manifestacao) || manifestacaoResolvida(manifestacao);
+    }
+
+    private boolean manifestacaoAguardandoAssinatura(Manifestacao manifestacao) {
+        return manifestacao != null
+                && manifestacao.getStatus() != null
+                && STATUS_MANIFESTACAO_AGUARDANDO_ASSINATURA.equalsIgnoreCase(manifestacao.getStatus().trim());
     }
 
     private boolean manifestacaoResolvida(Manifestacao manifestacao) {
