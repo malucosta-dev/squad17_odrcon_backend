@@ -118,7 +118,7 @@ public class SolucaoController {
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
 
-        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(idManifestacao)
+        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(manifestacao)
                 || Boolean.TRUE.equals(dto.desejaAcordo());
 
         // Se a equipe responde em reclamação sem acordo, conclui e resolve diretamente
@@ -325,10 +325,11 @@ public class SolucaoController {
             }
         }
 
-        // Se desejaAcordo == true → aguarda assinatura formal do solicitante
+        // Se a manifestação ou a proposta deseja acordo → aguarda assinatura formal do solicitante
         // e gera/emite automaticamente o Termo de Acordo (status EMITIDO) na mesma transação.
         // Caso contrário → reclamação resolvida diretamente, sem gerar termo.
-        boolean desejaAcordo = Boolean.TRUE.equals(proposta.getDesejaAcordo());
+        boolean desejaAcordo = manifestacaoDesejaAcordo(manifestacao)
+                || Boolean.TRUE.equals(proposta.getDesejaAcordo());
         manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
         manifestacaoRepository.save(manifestacao);
 
@@ -420,8 +421,11 @@ public class SolucaoController {
                 .orElse(rotuloPadrao);
     }
 
-    private boolean manifestacaoDesejaAcordo(Integer idManifestacao) {
-        return solucaoRepository.findByManifestacao_IdManifestacao(idManifestacao).stream()
+    private boolean manifestacaoDesejaAcordo(Manifestacao manifestacao) {
+        if (manifestacao.desejaAcordoNosDados()) {
+            return true;
+        }
+        return solucaoRepository.findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao()).stream()
                 .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
     }
 

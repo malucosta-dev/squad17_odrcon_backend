@@ -691,4 +691,46 @@ class SolucaoAceiteTermoAcordoTest {
         assertEquals(0, transactionManager.commits.get());
         assertEquals(1, transactionManager.rollbacks.get());
     }
+
+    @Test
+    void deveEmitirTermoAutomaticamenteQuandoManifestacaoDesejaAcordoNosDadosEstruturados() {
+        Authentication auth = authUsuario(1, 200, "ROLE_CLIENTE", "CLIENTE", true);
+        Manifestacao manifestacao = criarManifestacao(55, 1, 200, "555666799", "Relato sem proposta inicial.");
+        manifestacao.setDadosEstruturados("{\"desejaAcordo\":true}");
+
+        Proposta_solucao propostaEquipe = new Proposta_solucao(
+                95, manifestacao, "Solução proposta pela equipe.", false, "PENDENTE", null, null
+        );
+
+        when(propostaRepository.findById(95)).thenReturn(Optional.of(propostaEquipe));
+        when(propostaRepository.findByManifestacao_IdManifestacao(55)).thenReturn(List.of(propostaEquipe));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(95, 55)).thenReturn(Optional.of(95));
+        when(termoAcordoRepository.findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(95, StatusTermoAcordo.EMITIDO))
+                .thenReturn(Optional.empty());
+        when(termoAcordoRepository.findFirstByIdPropostaOrderByVersaoDesc(95)).thenReturn(Optional.empty());
+        when(termoAcordoRepository.findMaxVersaoByIdProposta(95)).thenReturn(0);
+
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        List<StatusTermoAcordo> statusPersistidos = new ArrayList<>();
+        when(termoAcordoRepository.saveAndFlush(any(TermoAcordo.class))).thenAnswer(inv -> {
+            TermoAcordo t = inv.getArgument(0);
+            statusPersistidos.add(t.getStatusTermo());
+            return new TermoAcordo(
+                    399, t.getIdProposta(), t.getIdManifestacao(), null,
+                    t.getVersao(), t.getConteudo(), t.getStatusTermo(),
+                    agora, agora,
+                    t.getStatusTermo() == StatusTermoAcordo.EMITIDO ? agora : null,
+                    null
+            );
+        });
+
+        ResponseEntity<String> resposta = solucaoController.aceitarProposta(95, auth);
+
+        assertEquals(HttpStatus.OK, resposta.getStatusCode());
+        assertEquals("AGUARDANDO_ASSINATURA", manifestacao.getStatus());
+        assertEquals(List.of(StatusTermoAcordo.RASCUNHO, StatusTermoAcordo.EMITIDO), statusPersistidos);
+        assertEquals(1, transactionManager.begins.get());
+        assertEquals(1, transactionManager.commits.get());
+        assertEquals(0, transactionManager.rollbacks.get());
+    }
 }

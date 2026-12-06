@@ -190,10 +190,10 @@ public class TermoAcordoService {
 
         if (!manifestacaoAguardandoAssinatura(manifestacao)
                 || !"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())
-                || !Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+                || !possuiInteresseEmAcordo(manifestacao, proposta)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "A geração automática no aceite exige manifestação em AGUARDANDO_ASSINATURA, proposta ACEITA e desejaAcordo=true."
+                    "A geração automática no aceite exige manifestação em AGUARDANDO_ASSINATURA, proposta ACEITA e interesse em acordo."
             );
         }
 
@@ -487,10 +487,10 @@ public class TermoAcordoService {
         }
 
         if (manifestacaoAguardandoAssinatura(manifestacao)) {
-            if (!Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+            if (!possuiInteresseEmAcordo(manifestacao, proposta)) {
                 throw new TermoAcordoException(
                         HttpStatus.CONFLICT,
-                        "A proposta vinculada precisa prever acordo (desejaAcordo=true) para formalizar o termo em AGUARDANDO_ASSINATURA."
+                        "A manifestação ou a proposta vinculada precisa prever acordo para formalizar o termo em AGUARDANDO_ASSINATURA."
                 );
             }
 
@@ -516,10 +516,13 @@ public class TermoAcordoService {
                 .findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao());
 
         boolean aguardandoAssinatura = manifestacaoAguardandoAssinatura(manifestacao);
+        boolean manifestacaoComAcordo = manifestacao.desejaAcordoNosDados()
+                || propostas.stream().anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
 
         return propostas.stream()
                 .filter(p -> aguardandoAssinatura
-                        ? ("ACEITA".equalsIgnoreCase(p.getStatusProposta()) && Boolean.TRUE.equals(p.getDesejaAcordo()))
+                        ? ("ACEITA".equalsIgnoreCase(p.getStatusProposta())
+                                && (Boolean.TRUE.equals(p.getDesejaAcordo()) || manifestacaoComAcordo))
                         : propostaEfetiva(p))
                 .max(Comparator
                         .comparingInt((Proposta_solucao p) -> "ACEITA".equalsIgnoreCase(p.getStatusProposta()) ? 2 : 1)
@@ -537,6 +540,21 @@ public class TermoAcordoService {
                                 ? "A manifestação em AGUARDANDO_ASSINATURA não possui proposta aceita com interesse em acordo vinculada para gerar o termo."
                                 : "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
                 ));
+    }
+
+    private boolean possuiInteresseEmAcordo(Manifestacao manifestacao, Proposta_solucao proposta) {
+        if (Boolean.TRUE.equals(proposta.getDesejaAcordo())) {
+            return true;
+        }
+        if (manifestacao != null && manifestacao.desejaAcordoNosDados()) {
+            return true;
+        }
+        if (manifestacao == null || manifestacao.getIdManifestacao() == null) {
+            return false;
+        }
+        return propostaRepository.findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao())
+                .stream()
+                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
     }
 
     private boolean manifestacaoElegivelParaTermo(Manifestacao manifestacao) {
