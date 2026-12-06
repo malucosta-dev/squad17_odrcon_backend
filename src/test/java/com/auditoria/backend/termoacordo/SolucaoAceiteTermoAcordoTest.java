@@ -4,6 +4,7 @@ import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
+import com.auditoria.backend.manifestacao.ManifestacaoStatusService;
 import com.auditoria.backend.solucao.Proposta_solucao;
 import com.auditoria.backend.solucao.Proposta_solucaoRepository;
 import com.auditoria.backend.solucao.SolucaoController;
@@ -162,17 +163,25 @@ class SolucaoAceiteTermoAcordoTest {
         }
 
         @Bean
+        ManifestacaoStatusService manifestacaoStatusService(
+                ManifestacaoRepository manifestacaoRepository,
+                TermoAcordoService termoAcordoService
+        ) {
+            return new ManifestacaoStatusService(manifestacaoRepository, termoAcordoService);
+        }
+
+        @Bean
         SolucaoController solucaoController(
                 Proposta_solucaoRepository propostaRepository,
                 ManifestacaoRepository manifestacaoRepository,
                 UsuarioRepository usuarioRepository,
-                TermoAcordoService termoAcordoService
+                ManifestacaoStatusService manifestacaoStatusService
         ) {
             return new SolucaoController(
                     propostaRepository,
                     manifestacaoRepository,
                     usuarioRepository,
-                    termoAcordoService
+                    manifestacaoStatusService
             );
         }
 
@@ -184,6 +193,7 @@ class SolucaoAceiteTermoAcordoTest {
 
     @Autowired SolucaoController solucaoController;
     @Autowired TermoAcordoController termoAcordoController;
+    @Autowired ManifestacaoStatusService manifestacaoStatusService;
     @Autowired TermoAcordoService termoAcordoService;
     @Autowired Proposta_solucaoRepository propostaRepository;
     @Autowired ManifestacaoRepository manifestacaoRepository;
@@ -424,7 +434,7 @@ class SolucaoAceiteTermoAcordoTest {
 
         // Chamada concorrente após lock FOR UPDATE: encontra EMITIDO e preserva sem duplicar
         TermoAcordoResponse idempotente = termoAcordoService
-                .garantirTermoEmitidoAutomaticamenteParaAcordoAceito(manifestacao, propostaAcordo);
+                .garantirTermoEmitidoParaTransicaoAguardandoAssinatura(manifestacao, propostaAcordo);
         assertEquals(301, idempotente.idTermo());
         assertEquals(StatusTermoAcordo.EMITIDO, idempotente.statusTermo());
         verify(termoAcordoRepository, times(2)).saveAndFlush(any(TermoAcordo.class));
@@ -729,6 +739,115 @@ class SolucaoAceiteTermoAcordoTest {
         assertEquals(HttpStatus.OK, resposta.getStatusCode());
         assertEquals("AGUARDANDO_ASSINATURA", manifestacao.getStatus());
         assertEquals(List.of(StatusTermoAcordo.RASCUNHO, StatusTermoAcordo.EMITIDO), statusPersistidos);
+        assertEquals(1, transactionManager.begins.get());
+        assertEquals(1, transactionManager.commits.get());
+        assertEquals(0, transactionManager.rollbacks.get());
+    }
+
+    @Test
+    void deveEmitirTermoAutomaticamenteQuandoStatusMudaParaAguardandoAssinaturaPorOutroFluxoDoBackend() {
+        Manifestacao manifestacao = criarManifestacao(61, 1, 200, "666777888", "Relato migrado por outro fluxo.");
+        manifestacao.setDadosEstruturados("{\"desejaAcordo\":true}");
+
+        Proposta_solucao propostaAceita = new Proposta_solucao(
+                96, manifestacao, "Solução aceita previamente.", false, "ACEITA", null, null
+        );
+
+        when(manifestacaoRepository.findById(61)).thenReturn(Optional.of(manifestacao));
+        when(manifestacaoRepository.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
+        when(propostaRepository.findByManifestacao_IdManifestacao(61)).thenReturn(List.of(propostaAceita));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(96, 61)).thenReturn(Optional.of(96));
+        when(termoAcordoRepository.findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(96, StatusTermoAcordo.EMITIDO))
+                .thenReturn(Optional.empty());
+        when(termoAcordoRepository.findFirstByIdPropostaOrderByVersaoDesc(96)).thenReturn(Optional.empty());
+        when(termoAcordoRepository.findMaxVersaoByIdProposta(96)).thenReturn(0);
+
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        List<StatusTermoAcordo> statusPersistidos = new ArrayList<>();
+        when(termoAcordoRepository.saveAndFlush(any(TermoAcordo.class))).thenAnswer(inv -> {
+            TermoAcordo t = inv.getArgument(0);
+            statusPersistidos.add(t.getStatusTermo());
+            return new TermoAcordo(
+                    410, t.getIdProposta(), t.getIdManifestacao(), null,
+                    t.getVersao(), t.getConteudo(), t.getStatusTermo(),
+                    agora, agora,
+                    t.getStatusTermo() == StatusTermoAcordo.EMITIDO ? agora : null,
+                    null
+            );
+        });
+
+        // Acionado diretamente pelo serviço centralizado, SEM passar por SolucaoController.aceitarProposta()
+        Manifestacao atualizada = manifestacaoStatusService.atualizarStatusPorId(61, "AGUARDANDO_ASSINATURA");
+
+        assertEquals("AGUARDANDO_ASSINATURA", atualizada.getStatus());
+        assertEquals(List.of(StatusTermoAcordo.RASCUNHO, StatusTermoAcordo.EMITIDO), statusPersistidos);
+        assertEquals(1, transactionManager.begins.get());
+        assertEquals(1, transactionManager.commits.get());
+        assertEquals(0, transactionManager.rollbacks.get());
+
+        // Reentrada quando já está em AGUARDANDO_ASSINATURA não duplica termo
+        manifestacaoStatusService.atualizarStatus(atualizada, "AGUARDANDO_ASSINATURA");
+        verify(termoAcordoRepository, times(2)).saveAndFlush(any(TermoAcordo.class));
+    }
+
+    @Test
+    void deveRejeitarTransicaoParaAguardandoAssinaturaSemPropostaEfetivaComRollbackCompleto() {
+        Manifestacao semPropostas = criarManifestacao(62, 1, 200, "666777889", "Relato sem proposta aceita.");
+        Manifestacao apenasPendente = criarManifestacao(63, 1, 200, "666777890", "Relato com proposta pendente.");
+        Proposta_solucao pendente = new Proposta_solucao(
+                97, apenasPendente, "Ainda pendente.", true, "PENDENTE", null, null
+        );
+
+        when(manifestacaoRepository.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
+        when(propostaRepository.findByManifestacao_IdManifestacao(62)).thenReturn(List.of());
+        when(propostaRepository.findByManifestacao_IdManifestacao(63)).thenReturn(List.of(pendente));
+
+        // Caso 1: nenhuma proposta vinculada -> 422 + rollback integral
+        TermoAcordoException ex1 = assertThrows(
+                TermoAcordoException.class,
+                () -> manifestacaoStatusService.atualizarStatus(semPropostas, "AGUARDANDO_ASSINATURA")
+        );
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, ex1.getStatus());
+        assertEquals(1, transactionManager.begins.get());
+        assertEquals(0, transactionManager.commits.get());
+        assertEquals(1, transactionManager.rollbacks.get());
+
+        // Caso 2: apenas proposta PENDENTE (não ACEITA) -> 422 + rollback integral
+        transactionManager.limparContadores();
+        TermoAcordoException ex2 = assertThrows(
+                TermoAcordoException.class,
+                () -> manifestacaoStatusService.atualizarStatus(apenasPendente, "AGUARDANDO_ASSINATURA")
+        );
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, ex2.getStatus());
+        assertEquals(1, transactionManager.begins.get());
+        assertEquals(0, transactionManager.commits.get());
+        assertEquals(1, transactionManager.rollbacks.get());
+
+        verify(termoAcordoRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void devePreservarTermoEmitidoExistenteSemDuplicarNaTransicaoViaManifestacaoStatusService() {
+        Manifestacao manifestacao = criarManifestacao(64, 1, 200, "666777891", "Relato com termo já emitido.");
+        Proposta_solucao propostaAceita = new Proposta_solucao(
+                98, manifestacao, "Solução aceita.", true, "ACEITA", null, null
+        );
+        OffsetDateTime agora = OffsetDateTime.now(ZoneOffset.UTC);
+        TermoAcordo jaEmitido = new TermoAcordo(
+                420, 98, 64, null, 1, "Termo já emitido anteriormente",
+                StatusTermoAcordo.EMITIDO, agora, agora, agora, null
+        );
+
+        when(manifestacaoRepository.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
+        when(propostaRepository.findByManifestacao_IdManifestacao(64)).thenReturn(List.of(propostaAceita));
+        when(termoAcordoRepository.travarPropostaParaVersionamento(98, 64)).thenReturn(Optional.of(98));
+        when(termoAcordoRepository.findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(98, StatusTermoAcordo.EMITIDO))
+                .thenReturn(Optional.of(jaEmitido));
+
+        Manifestacao resultado = manifestacaoStatusService.atualizarStatus(manifestacao, "AGUARDANDO_ASSINATURA");
+
+        assertEquals("AGUARDANDO_ASSINATURA", resultado.getStatus());
+        verify(termoAcordoRepository, never()).saveAndFlush(any());
         assertEquals(1, transactionManager.begins.get());
         assertEquals(1, transactionManager.commits.get());
         assertEquals(0, transactionManager.rollbacks.get());

@@ -1133,17 +1133,17 @@ class TermoAcordoServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, assertThrows(
                 TermoAcordoException.class,
-                () -> service.garantirTermoEmitidoAutomaticamenteParaAcordoAceito(aguardandoEmp1, deOutraEmpresa)
+                () -> service.garantirTermoEmitidoParaTransicaoAguardandoAssinatura(aguardandoEmp1, deOutraEmpresa)
         ).getStatus());
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
-                () -> service.garantirTermoEmitidoAutomaticamenteParaAcordoAceito(aguardandoEmp1, semAcordo)
+                () -> service.garantirTermoEmitidoParaTransicaoAguardandoAssinatura(aguardandoEmp1, semAcordo)
         ).getStatus());
 
         assertEquals(HttpStatus.CONFLICT, assertThrows(
                 TermoAcordoException.class,
-                () -> service.garantirTermoEmitidoAutomaticamenteParaAcordoAceito(resolvidaEmp1, emResolvida)
+                () -> service.garantirTermoEmitidoParaTransicaoAguardandoAssinatura(resolvidaEmp1, emResolvida)
         ).getStatus());
 
         verify(termoAcordoRepository, never()).saveAndFlush(any());

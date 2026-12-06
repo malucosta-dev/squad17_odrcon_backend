@@ -10,6 +10,7 @@ import com.auditoria.backend.dashboard.DashboardRepository;
 import com.auditoria.backend.dashboard.DashboardServiceDb;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
+import com.auditoria.backend.manifestacao.ManifestacaoStatusService;
 import com.auditoria.backend.solucao.Proposta_solucao;
 import com.auditoria.backend.solucao.Proposta_solucaoRepository;
 import com.auditoria.backend.solucao.SolucaoController;
@@ -79,8 +80,11 @@ class AcordoEDashboardFixTest {
         when(solucaoRepo.save(any(Proposta_solucao.class))).thenAnswer(i -> i.getArgument(0));
         when(manifestacaoRepo.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
 
+        ManifestacaoStatusService statusService = new ManifestacaoStatusService(
+                manifestacaoRepo, mock(TermoAcordoService.class)
+        );
         SolucaoController controller = new SolucaoController(
-                solucaoRepo, manifestacaoRepo, usuarioRepo, mock(TermoAcordoService.class)
+                solucaoRepo, manifestacaoRepo, usuarioRepo, statusService
         );
         Authentication auth = UsernamePasswordAuthenticationToken.authenticated(
                 "3:10", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
@@ -121,8 +125,11 @@ class AcordoEDashboardFixTest {
         when(solucaoRepo.save(any(Proposta_solucao.class))).thenAnswer(i -> i.getArgument(0));
         when(manifestacaoRepo.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
 
+        ManifestacaoStatusService statusService = new ManifestacaoStatusService(
+                manifestacaoRepo, termoAcordoService
+        );
         SolucaoController controller = new SolucaoController(
-                solucaoRepo, manifestacaoRepo, usuarioRepo, termoAcordoService
+                solucaoRepo, manifestacaoRepo, usuarioRepo, statusService
         );
         Authentication auth = UsernamePasswordAuthenticationToken.authenticated(
                 "3:20", null, List.of(new SimpleGrantedAuthority("ROLE_CLIENTE"))
@@ -132,7 +139,7 @@ class AcordoEDashboardFixTest {
         assertEquals(HttpStatus.OK, resposta.getStatusCode());
         assertEquals("ACEITA", propostaEquipe.getStatusProposta());
         assertEquals("AGUARDANDO_ASSINATURA", manifestacao.getStatus());
-        verify(termoAcordoService).garantirTermoEmitidoAutomaticamenteParaAcordoAceito(manifestacao, propostaEquipe);
+        verify(termoAcordoService).garantirTermoEmitidoParaTransicaoAguardandoAssinatura(manifestacao, propostaEquipe);
     }
 
     @Test

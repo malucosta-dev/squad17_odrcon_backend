@@ -4,9 +4,9 @@ import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
+import com.auditoria.backend.manifestacao.ManifestacaoStatusService;
 import com.auditoria.backend.solucao.solucaoDTO.CriarSolucaoDTO;
 import com.auditoria.backend.termoacordo.TermoAcordoException;
-import com.auditoria.backend.termoacordo.TermoAcordoService;
 import jakarta.transaction.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -39,18 +39,18 @@ public class SolucaoController {
     private final Proposta_solucaoRepository solucaoRepository;
     private final ManifestacaoRepository manifestacaoRepository;
     private final UsuarioRepository usuarioRepository;
-    private final TermoAcordoService termoAcordoService;
+    private final ManifestacaoStatusService manifestacaoStatusService;
 
     public SolucaoController(
             Proposta_solucaoRepository solucaoRepository,
             ManifestacaoRepository manifestacaoRepository,
             UsuarioRepository usuarioRepository,
-            TermoAcordoService termoAcordoService
+            ManifestacaoStatusService manifestacaoStatusService
     ) {
         this.solucaoRepository = solucaoRepository;
         this.manifestacaoRepository = manifestacaoRepository;
         this.usuarioRepository = usuarioRepository;
-        this.termoAcordoService = termoAcordoService;
+        this.manifestacaoStatusService = manifestacaoStatusService;
     }
 
     public record PropostaResumo(
@@ -126,8 +126,7 @@ public class SolucaoController {
             proposta.setStatusProposta("CONCLUIDA");
             solucaoRepository.save(proposta);
 
-            manifestacao.setStatus("RESOLVIDA");
-            manifestacaoRepository.save(manifestacao);
+            manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
 
             return ResponseEntity.status(HttpStatus.CREATED)
                     .body("Solução registrada e reclamação marcada como resolvida.");
@@ -137,8 +136,7 @@ public class SolucaoController {
 
         // Proposta criada → manifestação entra em negociação
         if (!"EM_ACORDO".equalsIgnoreCase(manifestacao.getStatus())) {
-            manifestacao.setStatus("EM_ACORDO");
-            manifestacaoRepository.save(manifestacao);
+            manifestacaoStatusService.atualizarStatus(manifestacao, "EM_ACORDO");
         }
 
         return ResponseEntity.status(HttpStatus.CREATED)
@@ -193,8 +191,7 @@ public class SolucaoController {
             solucaoRepository.save(registro);
         }
 
-        manifestacao.setStatus("RESOLVIDA");
-        manifestacaoRepository.save(manifestacao);
+        manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
 
         return ResponseEntity.ok("Reclamação marcada como resolvida com sucesso.");
     }
@@ -264,8 +261,7 @@ public class SolucaoController {
         boolean jaFinalizada = "RESOLVIDA".equalsIgnoreCase(statusAtual)
                 || "AGUARDANDO_ASSINATURA".equalsIgnoreCase(statusAtual);
         if (!jaFinalizada) {
-            manifestacaoRecusada.setStatus("EM_ACORDO");
-            manifestacaoRepository.save(manifestacaoRecusada);
+            manifestacaoStatusService.atualizarStatus(manifestacaoRecusada, "EM_ACORDO");
         }
 
         return ResponseEntity.ok("Proposta recusada com sucesso.");
@@ -325,16 +321,19 @@ public class SolucaoController {
             }
         }
 
-        // Se a manifestação ou a proposta deseja acordo → aguarda assinatura formal do solicitante
-        // e gera/emite automaticamente o Termo de Acordo (status EMITIDO) na mesma transação.
+        // Se a manifestação ou a proposta deseja acordo → entra em AGUARDANDO_ASSINATURA
+        // pelo serviço centralizado, que garante a emissão automática do Termo de Acordo na mesma transação.
         // Caso contrário → reclamação resolvida diretamente, sem gerar termo.
         boolean desejaAcordo = manifestacaoDesejaAcordo(manifestacao)
                 || Boolean.TRUE.equals(proposta.getDesejaAcordo());
-        manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
-        manifestacaoRepository.save(manifestacao);
-
         if (desejaAcordo) {
-            termoAcordoService.garantirTermoEmitidoAutomaticamenteParaAcordoAceito(manifestacao, proposta);
+            manifestacaoStatusService.atualizarStatus(
+                    manifestacao,
+                    ManifestacaoStatusService.STATUS_AGUARDANDO_ASSINATURA,
+                    proposta
+            );
+        } else {
+            manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
         }
 
         return ResponseEntity.ok("Proposta aceita com sucesso.");

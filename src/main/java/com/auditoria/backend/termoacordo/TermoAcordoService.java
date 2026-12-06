@@ -152,9 +152,13 @@ public class TermoAcordoService {
     }
 
     /**
-     * Garante, de forma idempotente e dentro da mesma transação do aceite da proposta,
-     * a geração e emissão automática do Termo de Acordo (status final EMITIDO) quando
-     * a manifestação entra em AGUARDANDO_ASSINATURA com proposta ACEITA e desejaAcordo=true.
+     * Garante, de forma idempotente e dentro da mesma transação de transição de status,
+     * a existência de um Termo de Acordo com status final EMITIDO sempre que a manifestação
+     * entra em AGUARDANDO_ASSINATURA por qualquer fluxo do backend.
+     *
+     * Se {@code propostaOpcional} não for informada pelo chamador, localiza automaticamente
+     * a proposta efetiva aceita vinculada à manifestação (considerando inclusive
+     * {@code manifestacao.desejaAcordoNosDados()}).
      *
      * Respeita integralmente a trigger PostgreSQL trg_controlar_termo_acordo:
      * 1) INSERT inicial em RASCUNHO (obrigatório na trigger BEFORE INSERT);
@@ -164,36 +168,51 @@ public class TermoAcordoService {
      * TermoAcordoException (RuntimeException), provocando rollback integral da transação.
      */
     @Transactional
-    public TermoAcordoResponse garantirTermoEmitidoAutomaticamenteParaAcordoAceito(
+    public TermoAcordoResponse garantirTermoEmitidoParaTransicaoAguardandoAssinatura(
             Manifestacao manifestacao,
-            Proposta_solucao proposta
+            Proposta_solucao propostaOpcional
     ) {
-        if (manifestacao == null
-                || proposta == null
-                || manifestacao.getIdManifestacao() == null
-                || proposta.getIdProposta() == null) {
+        if (manifestacao == null || manifestacao.getIdManifestacao() == null) {
             throw new TermoAcordoException(
                     HttpStatus.UNPROCESSABLE_CONTENT,
                     "Dados insuficientes para gerar automaticamente o termo de acordo."
             );
         }
 
-        Manifestacao manifestacaoDaProposta = proposta.getManifestacao();
-        if (manifestacaoDaProposta == null
-                || !Objects.equals(manifestacao.getIdManifestacao(), manifestacaoDaProposta.getIdManifestacao())
-                || !Objects.equals(manifestacao.getIdEmpresa(), manifestacaoDaProposta.getIdEmpresa())) {
+        if (!manifestacaoAguardandoAssinatura(manifestacao)) {
             throw new TermoAcordoException(
-                    HttpStatus.BAD_REQUEST,
-                    "A proposta aceita não pertence à manifestação informada."
+                    HttpStatus.CONFLICT,
+                    "A emissão automática na transição exige que a manifestação esteja em AGUARDANDO_ASSINATURA."
             );
         }
 
-        if (!manifestacaoAguardandoAssinatura(manifestacao)
-                || !"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())
+        Proposta_solucao proposta;
+        if (propostaOpcional != null) {
+            if (propostaOpcional.getIdProposta() == null) {
+                throw new TermoAcordoException(
+                        HttpStatus.UNPROCESSABLE_CONTENT,
+                        "Dados insuficientes para gerar automaticamente o termo de acordo."
+                );
+            }
+            Manifestacao manifestacaoDaProposta = propostaOpcional.getManifestacao();
+            if (manifestacaoDaProposta == null
+                    || !Objects.equals(manifestacao.getIdManifestacao(), manifestacaoDaProposta.getIdManifestacao())
+                    || !Objects.equals(manifestacao.getIdEmpresa(), manifestacaoDaProposta.getIdEmpresa())) {
+                throw new TermoAcordoException(
+                        HttpStatus.BAD_REQUEST,
+                        "A proposta aceita não pertence à manifestação informada."
+                );
+            }
+            proposta = propostaOpcional;
+        } else {
+            proposta = selecionarPropostaEfetivaDaManifestacao(manifestacao);
+        }
+
+        if (!"ACEITA".equalsIgnoreCase(proposta.getStatusProposta())
                 || !possuiInteresseEmAcordo(manifestacao, proposta)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
-                    "A geração automática no aceite exige manifestação em AGUARDANDO_ASSINATURA, proposta ACEITA e interesse em acordo."
+                    "A emissão automática na transição para AGUARDANDO_ASSINATURA exige proposta ACEITA e interesse em acordo."
             );
         }
 
@@ -208,7 +227,7 @@ public class TermoAcordoService {
         // Idempotência sob lock pessimista:
         // - Se já existir termo EMITIDO, preserva esse termo e não duplica.
         // - Se existir apenas RASCUNHO ou CANCELADO, preserva-o sem modificar retroativamente
-        //   e falha com 409 Conflict (provocando rollback do aceite).
+        //   e falha com 409 Conflict (provocando rollback da transição).
         Optional<TermoAcordo> emitidoExistente = termoAcordoRepository
                 .findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(
                         proposta.getIdProposta(),
