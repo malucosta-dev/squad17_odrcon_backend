@@ -40,6 +40,13 @@ public class DashboardController {
         return service.reclamacoesPorPrioridade(idEmpresa(auth), periodo);
     }
 
+    // NOVO: reclamações resolvidas por mês
+    @GetMapping("/resolvidas-por-mes")
+    public List<Map<String, Object>> resolvidasPorMes(
+            Authentication auth, @RequestParam(defaultValue = "todo") String periodo) {
+        return service.resolvidasPorMes(idEmpresa(auth), periodo);
+    }
+
     @GetMapping("/who5-por-mes")
     public List<Map<String, Object>> who5PorMes(
             Authentication auth, @RequestParam(defaultValue = "todo") String periodo) {

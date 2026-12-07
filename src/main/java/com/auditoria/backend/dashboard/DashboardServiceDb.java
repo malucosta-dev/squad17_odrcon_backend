@@ -20,7 +20,7 @@ public class DashboardServiceDb implements DashboardService {
     private final String statusResolvida;
 
     public DashboardServiceDb(DashboardRepository repo,
-                              @Value("${dashboard.status-resolvida:RESOLVIDO}") String statusResolvida) {
+                              @Value("${dashboard.status-resolvida:RESOLVIDA}") String statusResolvida) { // ALTERADO: RESOLVIDO -> RESOLVIDA
         this.repo = repo;
         this.statusResolvida = statusResolvida.toUpperCase();
     }
@@ -81,5 +81,15 @@ public class DashboardServiceDb implements DashboardService {
                 "reclamacoesResolvidas", resolvidas,
                 "percentualResolvidas", Math.round(pct),
                 "mediaWho5", media == null ? 0 : Math.round(media));
+    }
+
+    // NOVO: reclamações resolvidas por mês da resolução
+    @Override
+    public List<Map<String, Object>> resolvidasPorMes(Integer emp, String periodo) {
+        List<Object[]> linhas = repo.resolvidasPorMes(emp, inicio(periodo), statusResolvida);
+        boolean anos = variosAnos(linhas);
+        return linhas.stream().map(r -> Map.<String, Object>of(
+                "mes", rotulo(r, anos),
+                "total", ((Number) r[2]).longValue())).toList();
     }
 }
