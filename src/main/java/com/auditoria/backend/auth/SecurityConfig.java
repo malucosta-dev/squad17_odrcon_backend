@@ -61,8 +61,7 @@ public class SecurityConfig {
                 auth.requestMatchers(
                     HttpMethod.GET,
                     "/api/auth/csrf",
-                    "/api/empresas/publicas",
-                    "/api/empresas/*/unidades"
+                    "/api/empresas/publicas"
                 ).permitAll();
 
                 auth.requestMatchers(reformulacaoPublica).permitAll();
@@ -84,15 +83,6 @@ public class SecurityConfig {
                         HttpMethod.GET,
                         "/api/reclamacao/minhas"
                 ).hasRole("CLIENTE");
-
-                auth.requestMatchers(
-                    HttpMethod.GET,
-                    "/api/anexos/**"
-                ).hasAnyRole("CLIENTE", "ADMIN", "RESPONSAVEL", "COLABORADOR");
-
-                auth.requestMatchers(
-                    "/api/solucoes/**"
-                ).hasAnyRole("CLIENTE", "ADMIN", "RESPONSAVEL", "COLABORADOR");
 
                 auth.requestMatchers(
                     HttpMethod.POST,

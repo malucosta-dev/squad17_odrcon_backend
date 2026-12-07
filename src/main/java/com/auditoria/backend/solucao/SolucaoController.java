@@ -4,13 +4,10 @@ import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
-import com.auditoria.backend.manifestacao.ManifestacaoStatusService;
 import com.auditoria.backend.solucao.solucaoDTO.CriarSolucaoDTO;
-import com.auditoria.backend.termoacordo.TermoAcordoException;
 import jakarta.transaction.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -30,27 +27,18 @@ public class SolucaoController {
             "ROLE_COLABORADOR"
     );
 
-    private static final Set<String> PERFIS_EQUIPE_BANCO = Set.of(
-            "ADMIN",
-            "RESPONSAVEL",
-            "COLABORADOR"
-    );
-
     private final Proposta_solucaoRepository solucaoRepository;
     private final ManifestacaoRepository manifestacaoRepository;
     private final UsuarioRepository usuarioRepository;
-    private final ManifestacaoStatusService manifestacaoStatusService;
 
     public SolucaoController(
             Proposta_solucaoRepository solucaoRepository,
             ManifestacaoRepository manifestacaoRepository,
-            UsuarioRepository usuarioRepository,
-            ManifestacaoStatusService manifestacaoStatusService
+            UsuarioRepository usuarioRepository
     ) {
         this.solucaoRepository = solucaoRepository;
         this.manifestacaoRepository = manifestacaoRepository;
         this.usuarioRepository = usuarioRepository;
-        this.manifestacaoStatusService = manifestacaoStatusService;
     }
 
     public record PropostaResumo(
@@ -118,7 +106,7 @@ public class SolucaoController {
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
 
-        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(manifestacao)
+        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(idManifestacao)
                 || Boolean.TRUE.equals(dto.desejaAcordo());
 
         // Se a equipe responde em reclamação sem acordo, conclui e resolve diretamente
@@ -126,7 +114,8 @@ public class SolucaoController {
             proposta.setStatusProposta("CONCLUIDA");
             solucaoRepository.save(proposta);
 
-            manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
+            manifestacao.setStatus("RESOLVIDA");
+            manifestacaoRepository.save(manifestacao);
 
             return ResponseEntity.status(HttpStatus.CREATED)
                     .body("Solução registrada e reclamação marcada como resolvida.");
@@ -136,7 +125,8 @@ public class SolucaoController {
 
         // Proposta criada → manifestação entra em negociação
         if (!"EM_ACORDO".equalsIgnoreCase(manifestacao.getStatus())) {
-            manifestacaoStatusService.atualizarStatus(manifestacao, "EM_ACORDO");
+            manifestacao.setStatus("EM_ACORDO");
+            manifestacaoRepository.save(manifestacao);
         }
 
         return ResponseEntity.status(HttpStatus.CREATED)
@@ -191,7 +181,8 @@ public class SolucaoController {
             solucaoRepository.save(registro);
         }
 
-        manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
+        manifestacao.setStatus("RESOLVIDA");
+        manifestacaoRepository.save(manifestacao);
 
         return ResponseEntity.ok("Reclamação marcada como resolvida com sucesso.");
     }
@@ -261,7 +252,8 @@ public class SolucaoController {
         boolean jaFinalizada = "RESOLVIDA".equalsIgnoreCase(statusAtual)
                 || "AGUARDANDO_ASSINATURA".equalsIgnoreCase(statusAtual);
         if (!jaFinalizada) {
-            manifestacaoStatusService.atualizarStatus(manifestacaoRecusada, "EM_ACORDO");
+            manifestacaoRecusada.setStatus("EM_ACORDO");
+            manifestacaoRepository.save(manifestacaoRecusada);
         }
 
         return ResponseEntity.ok("Proposta recusada com sucesso.");
@@ -269,17 +261,7 @@ public class SolucaoController {
 
     @PatchMapping("/{idProposta}/aceitar")
     @Transactional
-    public ResponseEntity<String> aceitarProposta(
-            @PathVariable Integer idProposta,
-            Authentication authentication
-    ) {
-        Optional<Usuario> usuarioOpt = usuarioDaSessao(authentication);
-        if (usuarioOpt.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body("Faça login para aceitar uma proposta.");
-        }
-
-        Usuario usuario = usuarioOpt.get();
+    public ResponseEntity<String> aceitarProposta(@PathVariable Integer idProposta) {
         Optional<Proposta_solucao> propostaOpt = solucaoRepository.findById(idProposta);
         if (propostaOpt.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -287,19 +269,6 @@ public class SolucaoController {
         }
 
         Proposta_solucao proposta = propostaOpt.get();
-        Manifestacao manifestacao = proposta.getManifestacao();
-        if (manifestacao == null
-                || !Objects.equals(usuario.getIdEmpresa(), manifestacao.getIdEmpresa())) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body("Proposta de solução não encontrada.");
-        }
-
-        boolean solicitante = ehSolicitante(usuario, manifestacao);
-        if (!solicitante && !ehEquipeAutorizada(authentication, usuario)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body("Você não tem permissão para aceitar esta proposta.");
-        }
-
         if (propostaFinalizada(proposta)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body("Esta proposta já foi finalizada com status: "
@@ -309,6 +278,7 @@ public class SolucaoController {
         proposta.setStatusProposta("ACEITA");
         solucaoRepository.save(proposta);
 
+        Manifestacao manifestacao = proposta.getManifestacao();
         for (Proposta_solucao outra : solucaoRepository
                 .findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao())) {
             boolean outraProposta = !outra.getIdProposta().equals(proposta.getIdProposta());
@@ -321,43 +291,22 @@ public class SolucaoController {
             }
         }
 
-        // Se a manifestação ou a proposta deseja acordo → entra em AGUARDANDO_ASSINATURA
-        // pelo serviço centralizado, que garante a emissão automática do Termo de Acordo na mesma transação.
-        // Caso contrário → reclamação resolvida diretamente, sem gerar termo.
-        boolean desejaAcordo = manifestacaoDesejaAcordo(manifestacao)
-                || Boolean.TRUE.equals(proposta.getDesejaAcordo());
-        if (desejaAcordo) {
-            manifestacaoStatusService.atualizarStatus(
-                    manifestacao,
-                    ManifestacaoStatusService.STATUS_AGUARDANDO_ASSINATURA,
-                    proposta
-            );
-        } else {
-            manifestacaoStatusService.atualizarStatus(manifestacao, "RESOLVIDA");
-        }
+        // Se desejaAcordo == true → aguarda assinatura formal do solicitante
+        // Caso contrário → reclamação resolvida diretamente
+        boolean desejaAcordo = Boolean.TRUE.equals(proposta.getDesejaAcordo());
+        manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
+        manifestacaoRepository.save(manifestacao);
 
         return ResponseEntity.ok("Proposta aceita com sucesso.");
     }
 
-    @ExceptionHandler(TermoAcordoException.class)
-    public ResponseEntity<String> tratarErroGeracaoTermo(TermoAcordoException exception) {
-        return ResponseEntity.status(exception.getStatus()).body(exception.getMessage());
-    }
-
     private Optional<Usuario> usuarioDaSessao(Authentication authentication) {
-        if (authentication == null
-                || authentication instanceof AnonymousAuthenticationToken
-                || !authentication.isAuthenticated()) {
-            return Optional.empty();
-        }
-
-        String principal = authentication.getName();
-        if (principal == null || principal.isBlank()) {
+        if (authentication == null || !authentication.isAuthenticated()) {
             return Optional.empty();
         }
 
         // A sessão da ODRCON identifica o usuário como empresa:usuario.
-        String[] identificacao = principal.split(":", -1);
+        String[] identificacao = authentication.getName().split(":", -1);
         if (identificacao.length != 2) {
             return Optional.empty();
         }
@@ -385,20 +334,12 @@ public class SolucaoController {
     }
 
     private boolean ehSolicitante(Usuario usuario, Manifestacao manifestacao) {
-        return usuario.getIdUsuario() != null
-                && Objects.equals(usuario.getIdUsuario(), manifestacao.getIdSolicitante());
+        return Objects.equals(usuario.getIdUsuario(), manifestacao.getIdSolicitante());
     }
 
     private boolean ehEquipe(Authentication authentication) {
-        return authentication.getAuthorities() != null
-                && authentication.getAuthorities().stream()
+        return authentication.getAuthorities().stream()
                 .anyMatch(permissao -> PERFIS_EQUIPE.contains(permissao.getAuthority()));
-    }
-
-    private boolean ehEquipeAutorizada(Authentication authentication, Usuario usuario) {
-        return ehEquipe(authentication)
-                && usuario.getPerfilUsuario() != null
-                && PERFIS_EQUIPE_BANCO.contains(usuario.getPerfilUsuario());
     }
 
     private String autorExibicao(Proposta_solucao proposta, Manifestacao manifestacao) {
@@ -420,11 +361,8 @@ public class SolucaoController {
                 .orElse(rotuloPadrao);
     }
 
-    private boolean manifestacaoDesejaAcordo(Manifestacao manifestacao) {
-        if (manifestacao.desejaAcordoNosDados()) {
-            return true;
-        }
-        return solucaoRepository.findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao()).stream()
+    private boolean manifestacaoDesejaAcordo(Integer idManifestacao) {
+        return solucaoRepository.findByManifestacao_IdManifestacao(idManifestacao).stream()
                 .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
     }
 

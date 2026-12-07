@@ -10,10 +10,9 @@ import java.time.format.DateTimeFormatter;
 /**
  * Gera de forma determinística o texto inicial (rascunho) de um Termo de Acordo
  * utilizando exclusivamente informações reais já registradas na manifestação
- * e na proposta de solução vinculada.
+ * resolvida e na proposta de solução efetiva.
  *
- * Não utiliza IA generativa, não declara que a reclamação já está resolvida nem
- * que o termo foi assinado, e não acrescenta cláusulas, valores, prazos, nomes,
+ * Não utiliza IA generativa e não acrescenta cláusulas, valores, prazos, nomes,
  * assinaturas ou compromissos que não estejam presentes nos registros persistidos.
  */
 final class GeradorConteudoTermoAcordo {
@@ -53,6 +52,10 @@ final class GeradorConteudoTermoAcordo {
             texto.append("Tipo: ").append(manifestacao.getTipo().trim()).append('\n');
         }
 
+        if (possuiTexto(manifestacao.getStatus())) {
+            texto.append("Status da manifestação: ").append(manifestacao.getStatus().trim()).append('\n');
+        }
+
         if (manifestacao.getAnonimo() != null) {
             texto.append("Modalidade do registro: ")
                     .append(Boolean.TRUE.equals(manifestacao.getAnonimo()) ? "Anônima" : "Identificada")
@@ -70,7 +73,7 @@ final class GeradorConteudoTermoAcordo {
 
         texto.append("\n3. SOLUÇÃO REGISTRADA\n");
         if (possuiTexto(proposta.getStatusProposta())) {
-            texto.append("Status da proposta: ").append(proposta.getStatusProposta().trim()).append('\n');
+            texto.append("Status da solução: ").append(proposta.getStatusProposta().trim()).append('\n');
         }
 
         LocalDateTime dataSolucao = proposta.getAtualizadoEm() != null
