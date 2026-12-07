@@ -23,13 +23,6 @@ public interface TermoAcordoRepository extends JpaRepository<TermoAcordo, Intege
             StatusTermoAcordo statusTermo
     );
 
-    Optional<TermoAcordo> findFirstByIdPropostaOrderByVersaoDesc(Integer idProposta);
-
-    Optional<TermoAcordo> findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(
-            Integer idProposta,
-            StatusTermoAcordo statusTermo
-    );
-
     @Query("SELECT COALESCE(MAX(t.versao), 0) FROM TermoAcordo t WHERE t.idProposta = :idProposta")
     Integer findMaxVersaoByIdProposta(@Param("idProposta") Integer idProposta);
 

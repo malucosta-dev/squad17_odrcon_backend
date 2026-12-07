@@ -153,16 +153,4 @@ public class Manifestacao {
 
     // Setters
     public void setStatus(String status) {this.status = status;}
-
-    public void setDadosEstruturados(String dadosEstruturados) {
-        this.dadosEstruturados = dadosEstruturados;
-    }
-
-    @Transient
-    public boolean desejaAcordoNosDados() {
-        if (dadosEstruturados == null || dadosEstruturados.isBlank()) {
-            return false;
-        }
-        return dadosEstruturados.replaceAll("\\s+", "").contains("\"desejaAcordo\":true");
-    }
 }

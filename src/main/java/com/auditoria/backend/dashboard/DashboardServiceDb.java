@@ -20,7 +20,7 @@ public class DashboardServiceDb implements DashboardService {
     private final String statusResolvida;
 
     public DashboardServiceDb(DashboardRepository repo,
-                              @Value("${dashboard.status-resolvida:RESOLVIDA}") String statusResolvida) {
+                              @Value("${dashboard.status-resolvida:RESOLVIDO}") String statusResolvida) {
         this.repo = repo;
         this.statusResolvida = statusResolvida.toUpperCase();
     }
