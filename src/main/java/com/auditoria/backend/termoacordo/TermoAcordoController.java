@@ -1,7 +1,10 @@
 package com.auditoria.backend.termoacordo;
 
 import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.Authentication;
@@ -19,7 +22,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -77,6 +82,37 @@ public class TermoAcordoController {
                 authentication
         );
         return ResponseEntity.ok(termos);
+    }
+
+    @GetMapping("/{idTermo}/pdf")
+    public ResponseEntity<byte[]> baixarPdf(
+            @PathVariable Integer idTermo,
+            @RequestParam(defaultValue = "false") boolean inline,
+            Authentication authentication
+    ) {
+        TermoAcordoService.PdfTermo pdf = termoAcordoService.gerarPdf(idTermo, authentication);
+        ContentDisposition disposicao = (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
+                .filename(pdf.nomeArquivo(), StandardCharsets.UTF_8)
+                .build();
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposicao.toString())
+                .body(pdf.bytes());
+    }
+
+    @PostMapping(value = "/{idTermo}/assinar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<TermoAcordoResponse> enviarTermoAssinado(
+            @PathVariable Integer idTermo,
+            @RequestParam("arquivo") MultipartFile arquivo,
+            Authentication authentication
+    ) {
+        TermoAcordoResponse atualizado = termoAcordoService.enviarTermoAssinado(
+                idTermo,
+                arquivo,
+                authentication
+        );
+        return ResponseEntity.ok(atualizado);
     }
 
     @PutMapping("/{idTermo}")

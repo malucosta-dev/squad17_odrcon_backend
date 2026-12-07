@@ -186,18 +186,18 @@ class TermoAcordoSegurancaTest {
         registrarUsuarioAtivo(1, 10, "RESPONSAVEL");
 
         Manifestacao manifestacaoEmpresa1 = new Manifestacao(
-                50, 1, 1, null, null, "RECLAMACAO", "RESOLVIDA",
+                50, 1, 1, 20, null, "RECLAMACAO", "RESOLVIDA",
                 null, "Relato original da empresa 1", "Relato tratado da empresa 1", null, null, 0, null, null,
-                null, null, "WEB", "123456789", true, "PENDENTE", null
+                null, null, "WEB", "123456789", false, "PENDENTE", null
         );
         Proposta_solucao propostaEmpresa1 = new Proposta_solucao(
                 70, manifestacaoEmpresa1, "Solução concluída pela equipe", false, "CONCLUIDA", null, null
         );
 
         Manifestacao manifestacaoEmpresa2 = new Manifestacao(
-                60, 1, 2, null, null, "RECLAMACAO", "RESOLVIDA",
+                60, 1, 2, 21, null, "RECLAMACAO", "RESOLVIDA",
                 null, "Relato empresa 2", null, null, null, 0, null, null,
-                null, null, "WEB", "987654321", true, "PENDENTE", null
+                null, null, "WEB", "987654321", false, "PENDENTE", null
         );
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacaoEmpresa1));

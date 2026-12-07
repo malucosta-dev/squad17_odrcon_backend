@@ -5,7 +5,9 @@ import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
 import com.auditoria.backend.solucao.solucaoDTO.CriarSolucaoDTO;
+import com.auditoria.backend.termoacordo.TermoAcordoService;
 import jakarta.transaction.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -30,15 +32,27 @@ public class SolucaoController {
     private final Proposta_solucaoRepository solucaoRepository;
     private final ManifestacaoRepository manifestacaoRepository;
     private final UsuarioRepository usuarioRepository;
+    private final TermoAcordoService termoAcordoService;
 
     public SolucaoController(
             Proposta_solucaoRepository solucaoRepository,
             ManifestacaoRepository manifestacaoRepository,
             UsuarioRepository usuarioRepository
     ) {
+        this(solucaoRepository, manifestacaoRepository, usuarioRepository, null);
+    }
+
+    @Autowired
+    public SolucaoController(
+            Proposta_solucaoRepository solucaoRepository,
+            ManifestacaoRepository manifestacaoRepository,
+            UsuarioRepository usuarioRepository,
+            TermoAcordoService termoAcordoService
+    ) {
         this.solucaoRepository = solucaoRepository;
         this.manifestacaoRepository = manifestacaoRepository;
         this.usuarioRepository = usuarioRepository;
+        this.termoAcordoService = termoAcordoService;
     }
 
     public record PropostaResumo(
@@ -91,11 +105,14 @@ public class SolucaoController {
                     .body("Não é possível propor soluções para uma reclamação já resolvida.");
         }
 
+        boolean anonima = Boolean.TRUE.equals(manifestacao.getAnonimo());
+        boolean acordoNaProposta = !anonima && Boolean.TRUE.equals(dto.desejaAcordo());
+
         Proposta_solucao proposta = new Proposta_solucao(
                 null,
                 manifestacao,
                 dto.descricaoProposta(),
-                Boolean.TRUE.equals(dto.desejaAcordo()),
+                acordoNaProposta,
                 "PENDENTE",
                 null,
                 null
@@ -106,8 +123,7 @@ public class SolucaoController {
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
 
-        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(manifestacao)
-                || Boolean.TRUE.equals(dto.desejaAcordo());
+        boolean manifestacaoComAcordo = !anonima && (manifestacaoDesejaAcordo(manifestacao) || acordoNaProposta);
 
         // Se a equipe responde em reclamação sem acordo, conclui e resolve diretamente
         if (!solicitante && !manifestacaoComAcordo) {
@@ -291,12 +307,17 @@ public class SolucaoController {
             }
         }
 
-        // Se a manifestação ou a proposta deseja acordo → aguarda assinatura formal do solicitante
-        // Caso contrário → reclamação resolvida diretamente
-        boolean desejaAcordo = manifestacaoDesejaAcordo(manifestacao)
-                || Boolean.TRUE.equals(proposta.getDesejaAcordo());
+        // Reclamações anônimas nunca entram em acordo formal nem geram termo.
+        // Caso contrário, se desejar acordo → aguarda assinatura e emite o termo na mesma transação.
+        boolean anonima = Boolean.TRUE.equals(manifestacao.getAnonimo());
+        boolean desejaAcordo = !anonima
+                && (manifestacaoDesejaAcordo(manifestacao) || Boolean.TRUE.equals(proposta.getDesejaAcordo()));
         manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
         manifestacaoRepository.save(manifestacao);
+
+        if (desejaAcordo && termoAcordoService != null) {
+            termoAcordoService.garantirTermoEmitidoParaManifestacao(manifestacao, proposta);
+        }
 
         return ResponseEntity.ok("Proposta aceita com sucesso.");
     }
@@ -363,6 +384,9 @@ public class SolucaoController {
     }
 
     private boolean manifestacaoDesejaAcordo(Manifestacao manifestacao) {
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            return false;
+        }
         if (manifestacao.desejaAcordoNosDados()) {
             return true;
         }

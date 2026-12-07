@@ -183,4 +183,18 @@ public class TermoAcordo {
         }
         this.statusTermo = StatusTermoAcordo.CANCELADO;
     }
+
+    public void vincularAnexoPdf(Integer idAnexoPdf) {
+        if (this.statusTermo != StatusTermoAcordo.EMITIDO) {
+            throw new IllegalStateException(
+                    "Apenas termos emitidos podem receber o PDF assinado."
+            );
+        }
+        if (this.idAnexoPdf != null) {
+            throw new IllegalStateException(
+                    "O PDF assinado deste termo já foi enviado e não pode ser substituído."
+            );
+        }
+        this.idAnexoPdf = idAnexoPdf;
+    }
 }

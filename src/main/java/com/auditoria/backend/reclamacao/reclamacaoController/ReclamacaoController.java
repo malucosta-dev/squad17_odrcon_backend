@@ -120,7 +120,8 @@ public class ReclamacaoController {
         }
 
         boolean temSolucao = Boolean.TRUE.equals(form.hasSolucao());
-        boolean desejaAcordo = Boolean.TRUE.equals(form.hasAcordo());
+        // Regra de domínio: manifestações anônimas não podem formalizar termo de acordo.
+        boolean desejaAcordo = !anonimo && Boolean.TRUE.equals(form.hasAcordo());
         if (temSolucao && (form.solucao() == null || form.solucao().isBlank())) {
             return ResponseEntity.badRequest().body("Informe a solução proposta.");
         }
@@ -361,8 +362,9 @@ public class ReclamacaoController {
         boolean temAnexo = !anexoRepository
                 .findByIdManifestacao(m.getIdManifestacao()).isEmpty();
 
-        boolean desejaAcordo = m.desejaAcordoNosDados() || propostas.stream()
-                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
+        boolean desejaAcordo = !Boolean.TRUE.equals(m.getAnonimo())
+                && (m.desejaAcordoNosDados() || propostas.stream()
+                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo())));
 
         return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo, desejaAcordo);
     }

@@ -1,19 +1,31 @@
 package com.auditoria.backend.termoacordo;
 
+import com.auditoria.backend.anexo.Anexo;
+import com.auditoria.backend.anexo.AnexoService;
 import com.auditoria.backend.auth.Usuario;
 import com.auditoria.backend.auth.UsuarioRepository;
 import com.auditoria.backend.manifestacao.Manifestacao;
 import com.auditoria.backend.manifestacao.ManifestacaoRepository;
 import com.auditoria.backend.solucao.Proposta_solucao;
 import com.auditoria.backend.solucao.Proposta_solucaoRepository;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +37,7 @@ import java.util.Set;
 public class TermoAcordoService {
 
     private static final String STATUS_MANIFESTACAO_RESOLVIDA = "RESOLVIDA";
+    private static final String STATUS_MANIFESTACAO_AGUARDANDO_ASSINATURA = "AGUARDANDO_ASSINATURA";
 
     private static final Set<String> STATUS_PROPOSTA_EFETIVA = Set.of(
             "ACEITA",
@@ -43,12 +56,30 @@ public class TermoAcordoService {
             "COLABORADOR"
     );
 
+    private static final Set<String> PERFIS_LEITURA_TERMO_SESSAO = Set.of(
+            "ROLE_CLIENTE",
+            "ROLE_ADMIN",
+            "ROLE_RESPONSAVEL",
+            "ROLE_COLABORADOR"
+    );
+
+    private static final Set<String> PERFIS_LEITURA_TERMO_BANCO = Set.of(
+            "CLIENTE",
+            "ADMIN",
+            "RESPONSAVEL",
+            "COLABORADOR"
+    );
+
     private static final int TAMANHO_MAXIMO_CONTEUDO = 20_000;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final TermoAcordoRepository termoAcordoRepository;
     private final ManifestacaoRepository manifestacaoRepository;
     private final Proposta_solucaoRepository propostaRepository;
     private final UsuarioRepository usuarioRepository;
+    private final AnexoService anexoService;
+    private final ValidadorAssinaturaPdfService validadorAssinaturaPdfService;
+    private final JdbcTemplate jdbcTemplate;
 
     public TermoAcordoService(
             TermoAcordoRepository termoAcordoRepository,
@@ -56,11 +87,57 @@ public class TermoAcordoService {
             Proposta_solucaoRepository propostaRepository,
             UsuarioRepository usuarioRepository
     ) {
+        this(
+                termoAcordoRepository,
+                manifestacaoRepository,
+                propostaRepository,
+                usuarioRepository,
+                null,
+                new ValidadorAssinaturaPdfService(10_485_760L),
+                null
+        );
+    }
+
+    @Autowired
+    public TermoAcordoService(
+            TermoAcordoRepository termoAcordoRepository,
+            ManifestacaoRepository manifestacaoRepository,
+            Proposta_solucaoRepository propostaRepository,
+            UsuarioRepository usuarioRepository,
+            ObjectProvider<AnexoService> anexoServiceProvider,
+            ObjectProvider<ValidadorAssinaturaPdfService> validadorProvider,
+            ObjectProvider<JdbcTemplate> jdbcTemplateProvider
+    ) {
+        this(
+                termoAcordoRepository,
+                manifestacaoRepository,
+                propostaRepository,
+                usuarioRepository,
+                anexoServiceProvider.getIfAvailable(),
+                validadorProvider.getIfAvailable(() -> new ValidadorAssinaturaPdfService(10_485_760L)),
+                jdbcTemplateProvider.getIfAvailable()
+        );
+    }
+
+    TermoAcordoService(
+            TermoAcordoRepository termoAcordoRepository,
+            ManifestacaoRepository manifestacaoRepository,
+            Proposta_solucaoRepository propostaRepository,
+            UsuarioRepository usuarioRepository,
+            AnexoService anexoService,
+            ValidadorAssinaturaPdfService validadorAssinaturaPdfService,
+            JdbcTemplate jdbcTemplate
+    ) {
         this.termoAcordoRepository = termoAcordoRepository;
         this.manifestacaoRepository = manifestacaoRepository;
         this.propostaRepository = propostaRepository;
         this.usuarioRepository = usuarioRepository;
+        this.anexoService = anexoService;
+        this.validadorAssinaturaPdfService = validadorAssinaturaPdfService;
+        this.jdbcTemplate = jdbcTemplate;
     }
+
+    public record PdfTermo(String nomeArquivo, byte[] bytes) {}
 
     @Transactional
     public TermoAcordoResponse criarRascunho(
@@ -108,6 +185,13 @@ public class TermoAcordoService {
             );
         }
 
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Reclamações anônimas não podem gerar termo de acordo."
+            );
+        }
+
         Integer idPropostaAlvo = idPropostaOpcional != null
                 ? idPropostaOpcional
                 : selecionarPropostaEfetivaDaManifestacao(manifestacao).getIdProposta();
@@ -117,9 +201,7 @@ public class TermoAcordoService {
                 manifestacao
         );
 
-        String conteudoGerado = validarConteudo(
-                GeradorConteudoTermoAcordo.gerar(manifestacao, propostaEfetiva)
-        );
+        String conteudoGerado = validarConteudo(gerarConteudoFormal(manifestacao, propostaEfetiva));
 
         TermoAcordo salvo = criarProximaVersaoJaTravada(
                 propostaEfetiva.getIdProposta(),
@@ -128,6 +210,56 @@ public class TermoAcordoService {
         );
 
         return TermoAcordoResponse.de(salvo, manifestacao);
+    }
+
+    /**
+     * Garante de forma idempotente a emissão de um Termo de Acordo formal
+     * quando uma manifestação identificada entra em AGUARDANDO_ASSINATURA.
+     */
+    @Transactional
+    public TermoAcordoResponse garantirTermoEmitidoParaManifestacao(
+            Manifestacao manifestacao,
+            Proposta_solucao propostaAceita
+    ) {
+        if (manifestacao == null || propostaAceita == null) {
+            throw new TermoAcordoException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    "Dados insuficientes para gerar automaticamente o termo de acordo."
+            );
+        }
+
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Reclamações anônimas não podem gerar termo de acordo."
+            );
+        }
+
+        termoAcordoRepository.travarPropostaParaVersionamento(
+                propostaAceita.getIdProposta(),
+                manifestacao.getIdManifestacao()
+        );
+
+        Optional<TermoAcordo> existenteEmitido = termoAcordoRepository
+                .findFirstByIdPropostaAndStatusTermoOrderByVersaoDesc(
+                        propostaAceita.getIdProposta(),
+                        StatusTermoAcordo.EMITIDO
+                );
+        if (existenteEmitido.isPresent()) {
+            return TermoAcordoResponse.de(existenteEmitido.get(), manifestacao);
+        }
+
+        String conteudoGerado = validarConteudo(gerarConteudoFormal(manifestacao, propostaAceita));
+
+        // Respeita a trigger PostgreSQL: cria como RASCUNHO e emite em seguida na mesma transação.
+        TermoAcordo rascunho = criarProximaVersaoJaTravada(
+                propostaAceita.getIdProposta(),
+                manifestacao.getIdManifestacao(),
+                conteudoGerado
+        );
+        rascunho.emitir();
+        TermoAcordo emitido = salvarComTratamentoDeIntegridade(rascunho);
+        return TermoAcordoResponse.de(emitido, manifestacao);
     }
 
     @Transactional(readOnly = true)
@@ -146,11 +278,12 @@ public class TermoAcordoService {
             Integer idProposta,
             Authentication authentication
     ) {
-        Usuario usuario = validarUsuarioEquipeAutenticado(authentication);
+        UsuarioAutenticado usuario = validarUsuarioParticipanteAutenticado(authentication);
         Manifestacao manifestacao = buscarManifestacaoDaEmpresa(
                 idManifestacao,
-                usuario.getIdEmpresa()
+                usuario.usuario().getIdEmpresa()
         );
+        validarAcessoParticipante(usuario, manifestacao);
 
         List<TermoAcordo> termos;
         if (idProposta != null) {
@@ -170,6 +303,153 @@ public class TermoAcordoService {
         return termos.stream()
                 .map(termo -> TermoAcordoResponse.de(termo, manifestacao))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public PdfTermo gerarPdf(Integer idTermo, Authentication authentication) {
+        UsuarioAutenticado usuario = validarUsuarioParticipanteAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.usuario().getIdEmpresa());
+        Manifestacao manifestacao = registro.manifestacao();
+        validarAcessoParticipante(usuario, manifestacao);
+
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Reclamações anônimas não possuem termo de acordo."
+            );
+        }
+
+        TermoAcordo termo = registro.termo();
+        if (termo.getStatusTermo() == StatusTermoAcordo.CANCELADO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Não é possível baixar o PDF de um termo cancelado."
+            );
+        }
+
+        byte[] pdfBytes = GeradorPdfTermoAcordo.gerarPdf(termo, manifestacao);
+        String protocolo = manifestacao.getProtocoloUnico() != null
+                ? manifestacao.getProtocoloUnico()
+                : String.valueOf(manifestacao.getIdManifestacao());
+        String nomeArquivo = "termo-acordo-" + protocolo + "-v" + termo.getVersao() + ".pdf";
+        return new PdfTermo(nomeArquivo, pdfBytes);
+    }
+
+    @Transactional
+    public TermoAcordoResponse enviarTermoAssinado(
+            Integer idTermo,
+            MultipartFile arquivo,
+            Authentication authentication
+    ) {
+        UsuarioAutenticado usuario = validarUsuarioParticipanteAutenticado(authentication);
+        TermoComManifestacao registro = buscarTermoDaEmpresa(idTermo, usuario.usuario().getIdEmpresa());
+        Manifestacao manifestacao = registro.manifestacao();
+        validarAcessoParticipante(usuario, manifestacao);
+
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Reclamações anônimas não possuem termo de acordo."
+            );
+        }
+
+        TermoAcordo termo = registro.termo();
+        if (termo.getStatusTermo() != StatusTermoAcordo.EMITIDO) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "O termo de acordo precisa estar emitido para receber o PDF assinado."
+            );
+        }
+
+        if (termo.getIdAnexoPdf() != null) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "O termo de acordo já foi assinado por ambas as partes e concluído."
+            );
+        }
+
+        if (!manifestacaoAguardandoAssinatura(manifestacao)) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "A manifestação não está aguardando assinatura do termo."
+            );
+        }
+
+        if (anexoService == null) {
+            throw new IllegalStateException("Serviço de anexos indisponível.");
+        }
+
+        boolean usuarioJaAssinou = TermoAcordoResponse.de(termo, manifestacao).idAnexoPdfUsuario() != null;
+
+        if (!usuarioJaAssinou) {
+            // Etapa 1: Solicitante assina primeiro. Equipe fica bloqueada até o envio do usuário.
+            if (usuario.ehEquipe()) {
+                throw new TermoAcordoException(
+                        HttpStatus.CONFLICT,
+                        "Aguarde o solicitante baixar, assinar e enviar o termo primeiro antes da assinatura da empresa."
+                );
+            }
+
+            ValidadorAssinaturaPdfService.AssinaturaPdfInfo infoAssinatura =
+                    validadorAssinaturaPdfService.validar(arquivo, 1);
+
+            Anexo anexoUsuario = anexoService.salvar(manifestacao, arquivo);
+            registrarAssinaturaNosDados(manifestacao, "Usuario", anexoUsuario.getIdAnexo(), infoAssinatura);
+            manifestacaoRepository.save(manifestacao);
+
+            return TermoAcordoResponse.de(termo, manifestacao);
+        }
+
+        // Etapa 2 ("bounce back"): agora é a vez da Equipe/Admin baixar o PDF assinado pelo solicitante,
+        // adicionar a 2ª assinatura digital e devolver para validação e conclusão.
+        if (!usuario.ehEquipe()) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Sua assinatura já foi registrada. O documento agora aguarda a assinatura da empresa."
+            );
+        }
+
+        ValidadorAssinaturaPdfService.AssinaturaPdfInfo infoAssinaturaEquipe =
+                validadorAssinaturaPdfService.validar(arquivo, 2);
+
+        Anexo anexoFinal = anexoService.salvar(manifestacao, arquivo);
+        termo.vincularAnexoPdf(anexoFinal.getIdAnexo());
+        TermoAcordo termoAtualizado = salvarComTratamentoDeIntegridade(termo);
+
+        registrarAssinaturaNosDados(manifestacao, "Equipe", null, infoAssinaturaEquipe);
+        manifestacao.setStatus(STATUS_MANIFESTACAO_RESOLVIDA);
+        manifestacaoRepository.save(manifestacao);
+
+        return TermoAcordoResponse.de(termoAtualizado, manifestacao);
+    }
+
+    private void registrarAssinaturaNosDados(
+            Manifestacao manifestacao,
+            String papel,
+            Integer idAnexoUsuario,
+            ValidadorAssinaturaPdfService.AssinaturaPdfInfo info
+    ) {
+        ObjectNode root;
+        String atual = manifestacao.getDadosEstruturados();
+        if (atual != null && !atual.isBlank()) {
+            try {
+                JsonNode parsed = JSON.readTree(atual);
+                root = parsed.isObject() ? (ObjectNode) parsed : JSON.createObjectNode();
+            } catch (JacksonException ex) {
+                root = JSON.createObjectNode();
+            }
+        } else {
+            root = JSON.createObjectNode();
+        }
+
+        if (idAnexoUsuario != null) {
+            root.put("idAnexoPdfUsuario", idAnexoUsuario);
+        }
+        if (info != null && info.assinante() != null && !info.assinante().isBlank()) {
+            root.put("assinante" + papel, info.assinante());
+        }
+        root.put("assinado" + papel + "Em", OffsetDateTime.now(ZoneOffset.UTC).toString());
+        manifestacao.setDadosEstruturados(JSON.writeValueAsString(root));
     }
 
     @Transactional
@@ -355,6 +635,13 @@ public class TermoAcordoService {
             Manifestacao manifestacao,
             Proposta_solucao proposta
     ) {
+        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
+            throw new TermoAcordoException(
+                    HttpStatus.CONFLICT,
+                    "Reclamações anônimas não podem gerar termo de acordo."
+            );
+        }
+
         if (!manifestacaoResolvida(manifestacao)) {
             throw new TermoAcordoException(
                     HttpStatus.CONFLICT,
@@ -377,6 +664,40 @@ public class TermoAcordoService {
         }
     }
 
+    private String gerarConteudoFormal(Manifestacao manifestacao, Proposta_solucao proposta) {
+        String nomeEmpresa = buscarNomeEmpresa(manifestacao.getIdEmpresa());
+        String nomeSolicitante = buscarNomeSolicitante(manifestacao);
+        return GeradorConteudoTermoAcordo.gerar(manifestacao, proposta, nomeEmpresa, nomeSolicitante);
+    }
+
+    private String buscarNomeEmpresa(Integer idEmpresa) {
+        if (jdbcTemplate == null || idEmpresa == null) {
+            return null;
+        }
+        try {
+            return jdbcTemplate.query(
+                    "SELECT nome_empresa FROM public.empresas WHERE id_empresa = ?",
+                    rs -> rs.next() ? rs.getString("nome_empresa") : null,
+                    idEmpresa
+            );
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private String buscarNomeSolicitante(Manifestacao manifestacao) {
+        if (manifestacao == null
+                || Boolean.TRUE.equals(manifestacao.getAnonimo())
+                || manifestacao.getIdSolicitante() == null) {
+            return null;
+        }
+        return usuarioRepository.findById(manifestacao.getIdSolicitante())
+                .filter(u -> Objects.equals(u.getIdEmpresa(), manifestacao.getIdEmpresa()))
+                .map(Usuario::getNomeUsuario)
+                .filter(n -> !n.isBlank())
+                .orElse(null);
+    }
+
     private Proposta_solucao selecionarPropostaEfetivaDaManifestacao(Manifestacao manifestacao) {
         List<Proposta_solucao> propostas = propostaRepository
                 .findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao());
@@ -397,6 +718,12 @@ public class TermoAcordoService {
                         HttpStatus.UNPROCESSABLE_CONTENT,
                         "A manifestação resolvida não possui proposta de solução aceita ou concluída vinculada para gerar o termo de acordo."
                 ));
+    }
+
+    private boolean manifestacaoAguardandoAssinatura(Manifestacao manifestacao) {
+        return manifestacao != null
+                && manifestacao.getStatus() != null
+                && STATUS_MANIFESTACAO_AGUARDANDO_ASSINATURA.equalsIgnoreCase(manifestacao.getStatus().trim());
     }
 
     private boolean manifestacaoResolvida(Manifestacao manifestacao) {
@@ -444,24 +771,56 @@ public class TermoAcordoService {
     }
 
     private Usuario validarUsuarioEquipeAutenticado(Authentication authentication) {
+        return validarUsuarioComPerfis(
+                authentication,
+                PERFIS_AUTORIZADOS_SESSAO,
+                PERFIS_AUTORIZADOS_BANCO,
+                "Autenticação obrigatória para gerenciar termos de acordo.",
+                "Você não tem permissão para gerenciar termos de acordo."
+        ).usuario();
+    }
+
+    private UsuarioAutenticado validarUsuarioParticipanteAutenticado(Authentication authentication) {
+        return validarUsuarioComPerfis(
+                authentication,
+                PERFIS_LEITURA_TERMO_SESSAO,
+                PERFIS_LEITURA_TERMO_BANCO,
+                "Autenticação obrigatória para acessar o termo de acordo.",
+                "Você não tem permissão para acessar este termo de acordo."
+        );
+    }
+
+    private void validarAcessoParticipante(UsuarioAutenticado autenticado, Manifestacao manifestacao) {
+        if (autenticado.ehEquipe()) {
+            return;
+        }
+        if (!Objects.equals(autenticado.usuario().getIdUsuario(), manifestacao.getIdSolicitante())) {
+            throw new TermoAcordoException(
+                    HttpStatus.FORBIDDEN,
+                    "Você não tem permissão para acessar o termo de acordo desta manifestação."
+            );
+        }
+    }
+
+    private UsuarioAutenticado validarUsuarioComPerfis(
+            Authentication authentication,
+            Set<String> perfisSessao,
+            Set<String> perfisBanco,
+            String msgNaoAutenticado,
+            String msgSemPermissao
+    ) {
         if (authentication == null
                 || authentication instanceof AnonymousAuthenticationToken
                 || !authentication.isAuthenticated()) {
-            throw new TermoAcordoException(
-                    HttpStatus.UNAUTHORIZED,
-                    "Autenticação obrigatória para gerenciar termos de acordo."
-            );
+            throw new TermoAcordoException(HttpStatus.UNAUTHORIZED, msgNaoAutenticado);
         }
 
         boolean possuiPerfilAutorizado = authentication.getAuthorities() != null
                 && authentication.getAuthorities().stream()
-                .anyMatch(authority -> PERFIS_AUTORIZADOS_SESSAO.contains(authority.getAuthority()));
+                .anyMatch(authority -> perfisSessao.contains(authority.getAuthority()));
 
         if (!possuiPerfilAutorizado) {
-            throw new TermoAcordoException(
-                    HttpStatus.FORBIDDEN,
-                    "Você não tem permissão para gerenciar termos de acordo."
-            );
+            throw new TermoAcordoException(HttpStatus.FORBIDDEN, msgSemPermissao);
         }
 
         String principal = authentication.getName();
@@ -502,15 +861,15 @@ public class TermoAcordoService {
                 ));
 
         if (usuario.getPerfilUsuario() == null
-                || !PERFIS_AUTORIZADOS_BANCO.contains(usuario.getPerfilUsuario())) {
-            throw new TermoAcordoException(
-                    HttpStatus.FORBIDDEN,
-                    "Você não tem permissão para gerenciar termos de acordo."
-            );
+                || !perfisBanco.contains(usuario.getPerfilUsuario())) {
+            throw new TermoAcordoException(HttpStatus.FORBIDDEN, msgSemPermissao);
         }
 
-        return usuario;
+        boolean ehEquipe = PERFIS_AUTORIZADOS_BANCO.contains(usuario.getPerfilUsuario());
+        return new UsuarioAutenticado(usuario, ehEquipe);
     }
+
+    private record UsuarioAutenticado(Usuario usuario, boolean ehEquipe) {}
 
     private Manifestacao buscarManifestacaoDaEmpresa(Integer idManifestacao, Integer idEmpresa) {
         // Devolve 404 mesmo se a manifestação existir em outra empresa para evitar enumeração.
