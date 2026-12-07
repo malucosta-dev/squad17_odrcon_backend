@@ -78,11 +78,11 @@ public class SecurityConfig {
                         "/api/reclamacao/protocolo/**"
                 ).permitAll();
 
-                //Restringe permissao da rota /minhas para o perfil do cliente
+                //Restringe permissao da rota /minhas para cliente e colaborador
                 auth.requestMatchers(
                         HttpMethod.GET,
                         "/api/reclamacao/minhas"
-                ).hasRole("CLIENTE");
+                ).hasAnyRole("CLIENTE", "COLABORADOR");
 
                 auth.requestMatchers(
                     HttpMethod.POST,
