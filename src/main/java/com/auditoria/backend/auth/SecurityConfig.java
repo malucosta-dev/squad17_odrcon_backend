@@ -95,6 +95,16 @@ public class SecurityConfig {
                 ).hasAnyRole("CLIENTE", "ADMIN", "RESPONSAVEL", "COLABORADOR");
 
                 auth.requestMatchers(
+                    HttpMethod.GET,
+                    "/api/termos-acordo/**"
+                ).hasAnyRole("CLIENTE", "ADMIN", "RESPONSAVEL", "COLABORADOR");
+
+                auth.requestMatchers(
+                    HttpMethod.POST,
+                    "/api/termos-acordo/*/assinar"
+                ).hasAnyRole("CLIENTE", "ADMIN", "RESPONSAVEL", "COLABORADOR");
+
+                auth.requestMatchers(
                     HttpMethod.POST,
                     "/api/who5/avaliacoes"
                 ).hasAnyRole("ADMIN", "RESPONSAVEL", "COLABORADOR");
