@@ -82,4 +82,14 @@ public class DashboardServiceDb implements DashboardService {
                 "percentualResolvidas", Math.round(pct),
                 "mediaWho5", media == null ? 0 : Math.round(media));
     }
+
+    // NOVO: reclamações resolvidas por mês da resolução
+    @Override
+    public List<Map<String, Object>> resolvidasPorMes(Integer emp, String periodo) {
+        List<Object[]> linhas = repo.resolvidasPorMes(emp, inicio(periodo), statusResolvida);
+        boolean anos = variosAnos(linhas);
+        return linhas.stream().map(r -> Map.<String, Object>of(
+                "mes", rotulo(r, anos),
+                "total", ((Number) r[2]).longValue())).toList();
+    }
 }

@@ -39,4 +39,18 @@ public interface DashboardRepository extends Repository<Manifestacao, Integer> {
     @Query("SELECT AVG(m.avaliacaoNota) FROM Manifestacao m " +
             "WHERE m.idEmpresa = :emp AND m.criadoEm >= :ini AND m.avaliacaoNota IS NOT NULL")
     Double notaMedia(@Param("emp") Integer emp, @Param("ini") LocalDateTime ini);
+
+    // NOVO: reclamações resolvidas por mês da resolução (proposta ACEITA mais recente)
+    @Query("SELECT EXTRACT(YEAR FROM p.atualizadoEm), EXTRACT(MONTH FROM p.atualizadoEm), " +
+            "COUNT(DISTINCT m.idManifestacao) " +
+            "FROM Proposta_solucao p JOIN p.manifestacao m " +
+            "WHERE m.idEmpresa = :emp AND UPPER(m.status) = :status " +
+            "AND UPPER(p.statusProposta) = 'ACEITA' AND p.atualizadoEm >= :ini " +
+            "AND p.idProposta = (SELECT MAX(p2.idProposta) FROM Proposta_solucao p2 " +
+            "                    WHERE p2.manifestacao = m AND UPPER(p2.statusProposta) = 'ACEITA') " +
+            "GROUP BY EXTRACT(YEAR FROM p.atualizadoEm), EXTRACT(MONTH FROM p.atualizadoEm) " +
+            "ORDER BY EXTRACT(YEAR FROM p.atualizadoEm), EXTRACT(MONTH FROM p.atualizadoEm)")
+    List<Object[]> resolvidasPorMes(@Param("emp") Integer emp,
+                                    @Param("ini") LocalDateTime ini,
+                                    @Param("status") String status);
 }
