@@ -8,4 +8,5 @@ public interface DashboardService {
     List<Map<String, Object>> reclamacoesPorPrioridade(Integer idEmpresa, String periodo);
     List<Map<String, Object>> who5PorMes(Integer idEmpresa, String periodo);
     Map<String, Object> resumo(Integer idEmpresa, String periodo);
+    List<Map<String, Object>> resolvidasPorMes(Integer idEmpresa, String periodo); // NOVO
 }

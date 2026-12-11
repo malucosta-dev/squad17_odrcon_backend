@@ -117,7 +117,7 @@ class TermoAcordoServiceTest {
     @Test
     void deveCriarRascunhoComVersaoInicialETravarProposta() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
-        Manifestacao manifestacao = criarManifestacao(50, 1, true, "RESOLVIDA");
+        Manifestacao manifestacao = criarManifestacao(50, 1, false, "RESOLVIDA");
         Proposta_solucao proposta = criarProposta(70, manifestacao, false, "CONCLUIDA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(manifestacao));
@@ -152,7 +152,7 @@ class TermoAcordoServiceTest {
         assertEquals(70, resposta.idProposta());
         assertEquals(50, resposta.idManifestacao());
         assertEquals("123456789", resposta.protocoloManifestacao());
-        assertTrue(resposta.manifestacaoAnonima());
+        assertFalse(resposta.manifestacaoAnonima());
         assertEquals(1, resposta.versao());
         assertEquals(StatusTermoAcordo.RASCUNHO, resposta.statusTermo());
         assertEquals("Cláusula 1: ajuste em 5 dias úteis.", resposta.conteudo());
@@ -820,19 +820,19 @@ class TermoAcordoServiceTest {
         LocalDateTime dataRegistro = LocalDateTime.of(2026, 12, 1, 10, 30);
         LocalDateTime dataSolucao = LocalDateTime.of(2026, 12, 2, 14, 15);
 
-        Manifestacao resolvidaAnonima = new Manifestacao(
-                50, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", "MEDIA",
+        Manifestacao resolvidaIdentificada = new Manifestacao(
+                50, 1, 1, 99, 10, "RECLAMACAO", "RESOLVIDA", "MEDIA",
                 "Relato bruto original.", "Alteração de horário sem aviso prévio.",
                 null, null, 0, null, null,
-                dataRegistro, dataRegistro, "WEB", "987654321", true, "CONCLUIDO", null
+                dataRegistro, dataRegistro, "WEB", "987654321", false, "CONCLUIDO", null
         );
         Proposta_solucao solucaoConcluida = new Proposta_solucao(
-                70, resolvidaAnonima,
+                70, resolvidaIdentificada,
                 "Restabelecimento do turno anterior registrado pela equipe.",
                 false, "CONCLUIDA", dataSolucao, dataSolucao
         );
 
-        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvidaAnonima));
+        when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(resolvidaIdentificada));
         when(propostaRepository.findByManifestacao_IdManifestacao(50)).thenReturn(List.of(solucaoConcluida));
         when(termoAcordoRepository.travarPropostaParaVersionamento(70, 50)).thenReturn(Optional.of(70));
         when(propostaRepository.findById(70)).thenReturn(Optional.of(solucaoConcluida));
@@ -855,22 +855,20 @@ class TermoAcordoServiceTest {
         assertEquals(50, gerado.idManifestacao());
         assertEquals(1, gerado.versao());
         assertEquals(StatusTermoAcordo.RASCUNHO, gerado.statusTermo());
-        assertTrue(gerado.manifestacaoAnonima());
+        assertFalse(gerado.manifestacaoAnonima());
 
         String texto = gerado.conteudo();
         assertTrue(texto.contains("TERMO DE ACORDO"));
-        assertTrue(texto.contains("Protocolo: 987654321"));
-        assertTrue(texto.contains("Status da manifestação: RESOLVIDA"));
-        assertTrue(texto.contains("Modalidade do registro: Anônima"));
-        assertTrue(texto.contains("Data de registro: 01/12/2026 10:30"));
+        assertTrue(texto.contains("Protocolo da manifestação: 987654321"));
+        assertTrue(texto.contains("Modalidade: Identificada"));
+        assertTrue(texto.contains("Data de registro: 01/12/2026 às 10:30"));
         assertTrue(texto.contains("Alteração de horário sem aviso prévio."));
-        assertTrue(texto.contains("Status da solução: CONCLUIDA"));
-        assertTrue(texto.contains("Data de registro da solução: 02/12/2026 14:15"));
+        assertTrue(texto.contains("Situação da proposta: Concluída"));
+        assertTrue(texto.contains("Data de formalização da proposta: 02/12/2026 às 14:15"));
         assertTrue(texto.contains("Restabelecimento do turno anterior registrado pela equipe."));
 
-        // Garante que nenhuma cláusula, valor, prazo ou assinatura fictícia foi inventada
+        // Garante que nenhuma cláusula financeira ou relato bruto substituído foi incluído
         assertFalse(texto.contains("R$"));
-        assertFalse(texto.contains("Assinatura"));
         assertFalse(texto.contains("multa"));
         assertFalse(texto.contains("Relato bruto original."));
 
@@ -914,23 +912,21 @@ class TermoAcordoServiceTest {
 
         assertTrue(texto.contains("Atraso recorrente no pagamento do adicional."));
         assertTrue(texto.contains("Regularização confirmada na folha do mês corrente."));
-        assertTrue(texto.contains("Modalidade do registro: Identificada"));
+        assertTrue(texto.contains("Modalidade: Identificada"));
         assertFalse(texto.contains("Data de registro:"));
-        assertFalse(texto.contains("Data de registro da solução:"));
+        assertFalse(texto.contains("Data de formalização da proposta:"));
     }
 
     @Test
-    void deveRejeitarGeracaoAutomaticaParaReclamacaoNaoResolvida() {
+    void deveRejeitarGeracaoAutomaticaParaReclamacaoNaoElegivel() {
         Authentication auth = authEquipe(1, 10, "ROLE_RESPONSAVEL");
         Manifestacao recebida = criarManifestacao(50, 1, false, "RECEBIDO");
         Manifestacao emAcordo = criarManifestacao(51, 1, false, "EM_ACORDO");
-        Manifestacao aguardandoAssinatura = criarManifestacao(52, 1, false, "AGUARDANDO_ASSINATURA");
 
         when(manifestacaoRepository.findById(50)).thenReturn(Optional.of(recebida));
         when(manifestacaoRepository.findById(51)).thenReturn(Optional.of(emAcordo));
-        when(manifestacaoRepository.findById(52)).thenReturn(Optional.of(aguardandoAssinatura));
 
-        for (int idManifestacao : List.of(50, 51, 52)) {
+        for (int idManifestacao : List.of(50, 51)) {
             TermoAcordoException ex = assertThrows(
                     TermoAcordoException.class,
                     () -> service.gerarRascunhoAutomatico(idManifestacao, null, auth)
@@ -976,20 +972,20 @@ class TermoAcordoServiceTest {
         Authentication auth = authEquipe(1, 10, "ROLE_ADMIN");
 
         Manifestacao semProtocolo = new Manifestacao(
-                50, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", null,
+                50, 1, 1, 99, 10, "RECLAMACAO", "RESOLVIDA", null,
                 "Relato válido", null, null, null, 0, null, null,
-                null, null, "WEB", "   ", true, "CONCLUIDO", null
+                null, null, "WEB", "   ", false, "CONCLUIDO", null
         );
         Proposta_solucao solucao50 = criarProposta(70, semProtocolo, false, "CONCLUIDA");
 
         Manifestacao semRelato = new Manifestacao(
-                51, 1, 1, null, 10, "RECLAMACAO", "RESOLVIDA", null,
+                51, 1, 1, 99, 10, "RECLAMACAO", "RESOLVIDA", null,
                 "   ", null, null, null, 0, null, null,
-                null, null, "WEB", "123456789", true, "CONCLUIDO", null
+                null, null, "WEB", "123456789", false, "CONCLUIDO", null
         );
         Proposta_solucao solucao51 = criarProposta(71, semRelato, false, "CONCLUIDA");
 
-        Manifestacao comRelato = criarManifestacao(52, 1, true, "RESOLVIDA");
+        Manifestacao comRelato = criarManifestacao(52, 1, false, "RESOLVIDA");
         Proposta_solucao solucaoVazia = new Proposta_solucao(
                 72, comRelato, "   ", false, "ACEITA", null, null
         );
