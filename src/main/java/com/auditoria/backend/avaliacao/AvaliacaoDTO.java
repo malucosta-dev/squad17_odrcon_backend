@@ -4,15 +4,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
 public record AvaliacaoDTO(
-    @NotNull @Valid Identificacao identificacao,
-    @NotNull @Valid Avaliacao avaliacao
+    @NotNull(message = "Dados da avaliacao sao obrigatorios.") @Valid Avaliacao avaliacao
 ) {
-    public record Identificacao(
-        @NotBlank @Email @Size(max = 254) String email
-    ) {}
-
     public record Avaliacao(
-        @NotNull @Valid Respostas respostas,
+        @NotNull(message = "Respostas sao obrigatorias.") @Valid Respostas respostas,
         String preenchidaEm
     ) {}
 
