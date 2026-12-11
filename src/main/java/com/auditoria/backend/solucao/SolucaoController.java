@@ -123,7 +123,8 @@ public class SolucaoController {
                 solicitante ? "SOLICITANTE" : "EQUIPE"
         );
 
-        boolean manifestacaoComAcordo = !anonima && (manifestacaoDesejaAcordo(manifestacao) || acordoNaProposta);
+        boolean manifestacaoComAcordo = manifestacaoDesejaAcordo(idManifestacao)
+                || Boolean.TRUE.equals(dto.desejaAcordo());
 
         // Se a equipe responde em reclamação sem acordo, conclui e resolve diretamente
         if (!solicitante && !manifestacaoComAcordo) {
@@ -307,11 +308,9 @@ public class SolucaoController {
             }
         }
 
-        // Reclamações anônimas nunca entram em acordo formal nem geram termo.
-        // Caso contrário, se desejar acordo → aguarda assinatura e emite o termo na mesma transação.
-        boolean anonima = Boolean.TRUE.equals(manifestacao.getAnonimo());
-        boolean desejaAcordo = !anonima
-                && (manifestacaoDesejaAcordo(manifestacao) || Boolean.TRUE.equals(proposta.getDesejaAcordo()));
+        // Se desejaAcordo == true → aguarda assinatura formal do solicitante
+        // Caso contrário → reclamação resolvida diretamente
+        boolean desejaAcordo = Boolean.TRUE.equals(proposta.getDesejaAcordo());
         manifestacao.setStatus(desejaAcordo ? "AGUARDANDO_ASSINATURA" : "RESOLVIDA");
         manifestacaoRepository.save(manifestacao);
 
@@ -383,14 +382,8 @@ public class SolucaoController {
                 .orElse(rotuloPadrao);
     }
 
-    private boolean manifestacaoDesejaAcordo(Manifestacao manifestacao) {
-        if (Boolean.TRUE.equals(manifestacao.getAnonimo())) {
-            return false;
-        }
-        if (manifestacao.desejaAcordoNosDados()) {
-            return true;
-        }
-        return solucaoRepository.findByManifestacao_IdManifestacao(manifestacao.getIdManifestacao()).stream()
+    private boolean manifestacaoDesejaAcordo(Integer idManifestacao) {
+        return solucaoRepository.findByManifestacao_IdManifestacao(idManifestacao).stream()
                 .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
     }
 

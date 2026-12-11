@@ -137,48 +137,6 @@ public class AnexoService {
         });
     }
 
-    /** Resolve e valida o caminho do arquivo salvo em disco para leitura/download. */
-    public Path carregarArquivo(Anexo anexo) {
-        if (anexo == null || anexo.getUrlArquivoAnexo() == null || anexo.getUrlArquivoAnexo().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Arquivo anexo não encontrado.");
-        }
-        Path destino = pastaUploads.resolve(anexo.getUrlArquivoAnexo()).normalize();
-        if (!destino.startsWith(pastaUploads) || !Files.exists(destino) || !Files.isRegularFile(destino)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Arquivo anexo não encontrado.");
-        }
-        return destino;
-    }
-
-    /** Extrai a extensão em minúsculas ou string vazia se ausente. */
-    public String extrairExtensao(Anexo anexo) {
-        String url = anexo == null ? null : anexo.getUrlArquivoAnexo();
-        int ponto = url == null ? -1 : url.lastIndexOf('.');
-        return ponto < 0 ? "" : url.substring(ponto + 1).toLowerCase(Locale.ROOT);
-    }
-
-    /** Retorna o nome amigável do arquivo para exibição e download. */
-    public String nomeExibicao(Anexo anexo) {
-        String ext = extrairExtensao(anexo);
-        return ext.isBlank() ? "anexo-" + anexo.getIdAnexo() : "anexo-" + anexo.getIdAnexo() + "." + ext;
-    }
-
-    /** Mapeia a extensão permitida para o MediaType HTTP correspondente. */
-    public String detectarMimeType(Anexo anexo) {
-        return switch (extrairExtensao(anexo)) {
-            case "pdf" -> "application/pdf";
-            case "txt" -> "text/plain; charset=utf-8";
-            case "png" -> "image/png";
-            case "jpg", "jpeg" -> "image/jpeg";
-            case "webp" -> "image/webp";
-            case "mp3" -> "audio/mpeg";
-            case "wav" -> "audio/wav";
-            case "mp4" -> "video/mp4";
-            case "doc" -> "application/msword";
-            case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-            default -> "application/octet-stream";
-        };
-    }
-
     private void apagarQuieto(Path arquivo) {
         try {
             Files.deleteIfExists(arquivo);
