@@ -20,7 +20,7 @@ public class DashboardServiceDb implements DashboardService {
     private final String statusResolvida;
 
     public DashboardServiceDb(DashboardRepository repo,
-                              @Value("${dashboard.status-resolvida:RESOLVIDO}") String statusResolvida) {
+                              @Value("${dashboard.status-resolvida:RESOLVIDA}") String statusResolvida) {
         this.repo = repo;
         this.statusResolvida = statusResolvida.toUpperCase();
     }
@@ -62,7 +62,7 @@ public class DashboardServiceDb implements DashboardService {
 
     @Override
     public List<Map<String, Object>> who5PorMes(Integer emp, String periodo) {
-        List<Object[]> linhas = repo.notaPorMes(emp, inicio(periodo));
+        List<Object[]> linhas = repo.notaPorMes(emp, inicio(periodo).toLocalDate());
         boolean anos = variosAnos(linhas);
         return linhas.stream().map(r -> Map.<String, Object>of(
                 "mes", rotulo(r, anos),
@@ -75,7 +75,7 @@ public class DashboardServiceDb implements DashboardService {
         long total = repo.total(emp, ini);
         long resolvidas = repo.totalPorStatus(emp, ini, statusResolvida);
         double pct = total == 0 ? 0 : (resolvidas * 100.0) / total;
-        Double media = repo.notaMedia(emp, ini);
+        Double media = repo.notaMedia(emp, ini.toLocalDate());
         return Map.of(
                 "totalReclamacoes", total,
                 "reclamacoesResolvidas", resolvidas,

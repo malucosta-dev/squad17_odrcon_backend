@@ -74,6 +74,14 @@ public class DashboardController {
         }
 
         // principal no formato "idEmpresa:idUsuario"
-        return Integer.parseInt(auth.getName().split(":")[0]);
+        String[] partes = auth.getName().split(":", -1);
+        if (partes.length != 2) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        try {
+            return Integer.parseInt(partes[0]);
+        } catch (NumberFormatException e) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
     }
 }

@@ -86,6 +86,16 @@ class TermoAcordoPdfEAssinaturaTest {
         when(solucaoRepo.save(any(Proposta_solucao.class))).thenAnswer(i -> i.getArgument(0));
         when(manifestacaoRepo.save(any(Manifestacao.class))).thenAnswer(i -> i.getArgument(0));
 
+        Usuario admin = mock(Usuario.class);
+        when(admin.getIdUsuario()).thenReturn(10);
+        when(admin.getIdEmpresa()).thenReturn(3);
+        when(admin.getAtivo()).thenReturn(true);
+        when(usuarioRepo.findById(10)).thenReturn(Optional.of(admin));
+
+        Authentication authAdmin = UsernamePasswordAuthenticationToken.authenticated(
+                "3:10", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+        );
+
         TermoAcordoService termoService = new TermoAcordoService(
                 termoRepo, manifestacaoRepo, solucaoRepo, usuarioRepo
         );
@@ -93,7 +103,7 @@ class TermoAcordoPdfEAssinaturaTest {
                 solucaoRepo, manifestacaoRepo, usuarioRepo, termoService
         );
 
-        var resp = solucaoController.aceitarProposta(600);
+        var resp = solucaoController.aceitarProposta(600, authAdmin);
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertEquals("RESOLVIDA", anonima.getStatus());
         verify(termoRepo, never()).saveAndFlush(any());

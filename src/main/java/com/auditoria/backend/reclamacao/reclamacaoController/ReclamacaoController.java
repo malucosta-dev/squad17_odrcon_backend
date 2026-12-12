@@ -19,10 +19,11 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 import com.auditoria.backend.manifestacao.ManifestacaoResumoDTO;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -33,10 +34,6 @@ import static com.auditoria.backend.solucao.SolucaoController.PERFIS_EQUIPE;
 @RequestMapping("/api/reclamacao")
 @CrossOrigin(origins = "http://localhost:5173")
 public class ReclamacaoController {
-    private static final Set<String> PERFIS_EQUIPE = Set.of(
-            "ROLE_ADMIN", "ROLE_RESPONSAVEL", "ROLE_COLABORADOR"
-    );
-
     private static final SecureRandom RANDOM = new SecureRandom();
 
     @Autowired
@@ -76,7 +73,9 @@ public class ReclamacaoController {
         Integer idSolicitante = null;
 
         if (!anonimo) {
-            if (authentication == null || !authentication.isAuthenticated()) {
+            if (authentication == null
+                    || authentication instanceof AnonymousAuthenticationToken
+                    || !authentication.isAuthenticated()) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                         .body("Faça login para enviar uma reclamação identificada.");
             }
@@ -109,7 +108,7 @@ public class ReclamacaoController {
 
             Usuario usuario = usuarioOpt.get();
             idEmpresa = usuario.getIdEmpresa();
-            idUnidade = usuario.getIdUnidade();
+            idUnidade = form.idUnidade() != null ? form.idUnidade() : usuario.getIdUnidade();
             idSolicitante = usuario.getIdUsuario();
         }
 
@@ -117,7 +116,13 @@ public class ReclamacaoController {
             return ResponseEntity.badRequest().body("Selecione uma empresa válida.");
         }
 
+        if (form.reclamacao() == null || form.reclamacao().isBlank()) {
+            return ResponseEntity.badRequest().body("Informe a descrição da reclamação.");
+        }
+
         boolean temSolucao = Boolean.TRUE.equals(form.hasSolucao());
+        // Regra de domínio: manifestações anônimas não podem formalizar termo de acordo.
+        boolean desejaAcordo = !anonimo && Boolean.TRUE.equals(form.hasAcordo());
         if (temSolucao && (form.solucao() == null || form.solucao().isBlank())) {
             return ResponseEntity.badRequest().body("Informe a solução proposta.");
         }
@@ -126,6 +131,8 @@ public class ReclamacaoController {
         duplicidadeService.validarERegistrar(form.reclamacao());
 
         String protocolo = Integer.toString(100_000_000 + RANDOM.nextInt(900_000_000));
+        String dadosEstruturados = desejaAcordo ? "{\"desejaAcordo\":true}" : null;
+
         Manifestacao manifestacaoSalva = manifestacaoRepository.save(new Manifestacao(
                 null,                         // idManifestacao
                 idUnidade,                    // idUnidade
@@ -137,7 +144,7 @@ public class ReclamacaoController {
                 null,                         // prioridade
                 form.reclamacao(),            // descricaoOriginal
                 null,                         // descricaoTratada
-                null,                         // dadosEstruturados
+                dadosEstruturados,            // dadosEstruturados
                 null,                         // prazoResposta
                 0,                            // nivelEscalonamento
                 null,                         // avaliacaoResultado
@@ -154,8 +161,6 @@ public class ReclamacaoController {
         anexoService.salvar(manifestacaoSalva, form.arquivo());
 
         if (temSolucao) {
-            boolean desejaAcordo = Boolean.TRUE.equals(form.hasAcordo());
-
             Proposta_solucao proposta = new Proposta_solucao(
                     null,
                     manifestacaoSalva,
@@ -175,6 +180,7 @@ public class ReclamacaoController {
     }
 
     @GetMapping("/minhas")
+    @Transactional
     public ResponseEntity<Object> minhasReclamacoes(Authentication authentication) {
         if (authentication == null
                 || authentication instanceof AnonymousAuthenticationToken
@@ -191,10 +197,10 @@ public class ReclamacaoController {
             Integer idEmpresa = Integer.valueOf(partes[0]);
             Integer idUsuario = Integer.valueOf(partes[1]);
 
-            List<ManifestacaoResumoDTO> lista = manifestacaoRepository
+            List<ManifestacaoAdminDTO> lista = manifestacaoRepository
                     .findByIdSolicitanteAndIdEmpresaOrderByCriadoEmDesc(idUsuario, idEmpresa)
                     .stream()
-                    .map(ManifestacaoResumoDTO::de)
+                    .map(this::toAdminDTO)
                     .toList();
 
             return ResponseEntity.ok(lista);
@@ -203,8 +209,26 @@ public class ReclamacaoController {
         }
     }
 
+    public record ProtocoloConsultaDTO(
+            Integer idManifestacao,
+            String protocoloUnico,
+            String tipo,
+            String status,
+            String descricaoOriginal,
+            Boolean anonimo,
+            LocalDateTime criadoEm,
+            boolean temPropostaPendente,
+            boolean temAnexo,
+            Boolean desejaAcordo,
+            boolean podeInteragir
+    ) {}
+
     @GetMapping("/protocolo/{codigo}")
-    public ResponseEntity<Object> procurarReclamacao(@PathVariable String codigo) {
+    @Transactional
+    public ResponseEntity<Object> procurarReclamacao(
+            @PathVariable String codigo,
+            Authentication authentication
+    ) {
         Optional<Manifestacao> codigoOptional =
                 manifestacaoRepository.findByProtocoloUnico(codigo);
 
@@ -213,8 +237,79 @@ public class ReclamacaoController {
                     .body("Protocolo não encontrado.");
         }
 
-        Manifestacao manifestacaoEncontrada = codigoOptional.get();
-        return ResponseEntity.ok(ManifestacaoResumoDTO.de(manifestacaoEncontrada));//<--retorna json
+        Manifestacao manifestacao = codigoOptional.get();
+        boolean podeInteragir = usuarioPodeInteragir(authentication, manifestacao);
+
+        if (!podeInteragir) {
+            return ResponseEntity.ok(new ProtocoloConsultaDTO(
+                    manifestacao.getIdManifestacao(),
+                    manifestacao.getProtocoloUnico(),
+                    manifestacao.getTipo(),
+                    manifestacao.getStatus(),
+                    manifestacao.getDescricaoOriginal(),
+                    manifestacao.getAnonimo(),
+                    manifestacao.getCriadoEm(),
+                    false,
+                    false,
+                    null,
+                    false
+            ));
+        }
+
+        ManifestacaoAdminDTO completo = toAdminDTO(manifestacao);
+        return ResponseEntity.ok(new ProtocoloConsultaDTO(
+                completo.idManifestacao(),
+                completo.protocoloUnico(),
+                completo.tipo(),
+                completo.status(),
+                completo.descricaoOriginal(),
+                completo.anonimo(),
+                completo.criadoEm(),
+                completo.temPropostaPendente(),
+                completo.temAnexo(),
+                completo.desejaAcordo(),
+                true
+        ));
+    }
+
+    private boolean usuarioPodeInteragir(Authentication authentication, Manifestacao manifestacao) {
+        if (authentication == null
+                || authentication instanceof AnonymousAuthenticationToken
+                || !authentication.isAuthenticated()) {
+            return false;
+        }
+
+        String[] partes = authentication.getName().split(":", -1);
+        if (partes.length != 2) {
+            return false;
+        }
+
+        Integer idEmpresa;
+        Integer idUsuario;
+        try {
+            idEmpresa = Integer.valueOf(partes[0]);
+            idUsuario = Integer.valueOf(partes[1]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+
+        Optional<Usuario> usuarioOpt = usuarioRepository.findById(idUsuario)
+                .filter(u -> Objects.equals(idEmpresa, u.getIdEmpresa()))
+                .filter(u -> Boolean.TRUE.equals(u.getAtivo()));
+
+        if (usuarioOpt.isEmpty()) {
+            return false;
+        }
+
+        Usuario usuario = usuarioOpt.get();
+        if (!Objects.equals(usuario.getIdEmpresa(), manifestacao.getIdEmpresa())) {
+            return false;
+        }
+
+        boolean ehSolicitante = Objects.equals(usuario.getIdUsuario(), manifestacao.getIdSolicitante());
+        boolean ehEquipe = authentication.getAuthorities().stream()
+                .anyMatch(a -> PERFIS_EQUIPE.contains(a.getAuthority()));
+        return ehSolicitante || ehEquipe;
     }
 
     /**
@@ -248,27 +343,30 @@ public class ReclamacaoController {
             List<ManifestacaoAdminDTO> lista = manifestacaoRepository
                     .findByIdEmpresaOrderByCriadoEmDesc(idEmpresa)
                     .stream()
-                    .map(m -> {
-                        List<Proposta_solucao> propostas = solucaoRepository
-                                .findByManifestacao_IdManifestacao(m.getIdManifestacao());
-
-                        boolean temPropostaPendente = propostas.stream()
-                                .anyMatch(p -> "PENDENTE".equalsIgnoreCase(p.getStatusProposta())
-                                        || "AGUARDANDO_ACORDO".equalsIgnoreCase(p.getStatusProposta()));
-
-                        boolean temAnexo = !anexoRepository
-                                .findByIdManifestacao(m.getIdManifestacao()).isEmpty();
-
-                        boolean desejaAcordo = propostas.stream()
-                                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo()));
-
-                        return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo, desejaAcordo);
-                    })
+                    .map(this::toAdminDTO)
                     .toList();
 
             return ResponseEntity.ok(lista);
         } catch (NumberFormatException e) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
+    }
+
+    private ManifestacaoAdminDTO toAdminDTO(Manifestacao m) {
+        List<Proposta_solucao> propostas = solucaoRepository
+                .findByManifestacao_IdManifestacao(m.getIdManifestacao());
+
+        boolean temPropostaPendente = propostas.stream()
+                .anyMatch(p -> "PENDENTE".equalsIgnoreCase(p.getStatusProposta())
+                        || "AGUARDANDO_ACORDO".equalsIgnoreCase(p.getStatusProposta()));
+
+        boolean temAnexo = !anexoRepository
+                .findByIdManifestacao(m.getIdManifestacao()).isEmpty();
+
+        boolean desejaAcordo = !Boolean.TRUE.equals(m.getAnonimo())
+                && (m.desejaAcordoNosDados() || propostas.stream()
+                .anyMatch(p -> Boolean.TRUE.equals(p.getDesejaAcordo())));
+
+        return ManifestacaoAdminDTO.de(m, temPropostaPendente, temAnexo, desejaAcordo);
     }
 }
